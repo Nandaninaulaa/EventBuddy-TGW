@@ -1,0 +1,174 @@
+const mongoose = require("mongoose");
+
+const submissionSchema = new mongoose.Schema(
+  {
+    event: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Event",
+      required: [true, "Event reference is required"],
+    },
+    participant: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "Participant reference is required"],
+    },
+    track: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Track",
+      default: null,
+    },
+    teamName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    teamMembers: [
+      {
+        name: { type: String, trim: true },
+        email: { type: String, trim: true, lowercase: true },
+      },
+    ],
+    projectTitle: {
+      type: String,
+      required: [true, "Project title is required"],
+      trim: true,
+    },
+    projectDescription: {
+      type: String,
+      required: [true, "Project description is required"],
+      trim: true,
+    },
+    repoUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    demoUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    videoUrl: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    round: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Round",
+      default: null,
+    },
+    fileUrl: {
+      type: String,
+      required: [true, "Submission file is required"],
+    },
+    fileName: {
+      type: String,
+      required: [true, "File name is required"],
+    },
+    fileSize: {
+      type: Number,
+      required: [true, "File size is required"],
+    },
+    fileType: {
+      type: String,
+      required: [true, "File type is required"],
+    },
+    aiScorecard: {
+      criterionScores: [
+        {
+          criterion: { type: String },
+          score: { type: Number },
+          weight: { type: Number },
+          comment: { type: String },
+        },
+      ],
+      weightedScore: { type: Number, default: null },
+      strengths: [{ type: String }],
+      improvements: [{ type: String }],
+      originalityScore: { type: Number, default: null },
+      recommendation: {
+        type: String,
+        enum: ["ADVANCE", "BORDERLINE", "ELIMINATE", "PENDING"],
+        default: "PENDING",
+      },
+    },
+    judgeOverrides: [
+      {
+        judge: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        judgeName: { type: String },
+        criterionScores: [
+          {
+            criterion: { type: String },
+            score: { type: Number },
+          },
+        ],
+        finalScore: { type: Number },
+        feedback: { type: String },
+        reason: { type: String },
+        overriddenAt: { type: Date, default: Date.now },
+      },
+    ],
+    status: {
+      type: String,
+      enum: ["screening_pending", "screening", "screened", "submitted", "under_review", "shortlisted", "rejected", "winner"],
+      default: "screening_pending",
+    },
+    extractedText: {
+      type: String,
+      default: "",
+    },
+    aiAnalysis: {
+      technicalScore: { type: Number, min: 1, max: 10, default: null },
+      designScore: { type: Number, min: 1, max: 10, default: null },
+      viabilityScore: { type: Number, min: 1, max: 10, default: null },
+      noveltyScore: { type: Number, min: 1, max: 10, default: null },
+      overallScore: { type: Number, min: 1, max: 10, default: null },
+      domain: { type: String, default: "" },
+      trackMatch: { type: String, default: "" },
+      summary: { type: String, default: "" },
+      strengths: [{ type: String }],
+      weaknesses: [{ type: String }],
+      shortlistRecommendation: { type: Boolean, default: false },
+      shortlistReason: { type: String, default: "" },
+      screenedAt: { type: Date, default: null },
+      screeningHistory: { type: Array, default: [] }
+    },
+    shortlistStatus: {
+      type: String,
+      enum: ["pending", "shortlisted", "rejected"],
+      default: "pending",
+    },
+    aiScore: {
+      type: Number,
+      min: 0,
+      max: 100,
+      default: null,
+    },
+    aiFeedback: {
+      type: String,
+      default: null,
+    },
+    aiDomains: {
+      technical: { type: Number, default: null },
+      design: { type: Number, default: null },
+      viability: { type: Number, default: null }
+    },
+    aiProcessedAt: {
+      type: Date,
+      default: null,
+    },
+    submittedAt: {
+      type: Date,
+      default: Date.now,
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+// One submission per participant per event
+submissionSchema.index({ event: 1, participant: 1 }, { unique: true });
+
+module.exports = mongoose.model("Submission", submissionSchema);

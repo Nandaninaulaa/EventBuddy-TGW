@@ -1,0 +1,628 @@
+import React, { useState, useEffect, useRef, useContext } from "react";
+import {
+  Hash, MessageSquare, Send, Smile, PlusCircle, BarChart2,
+  Users, Pin, ChevronRight, CheckCircle2, Clock, Sparkles,
+  Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb
+} from "lucide-react";
+import api from "../../services/api";
+import { AuthContext } from "../../context/AuthContext";
+import { getSocket } from "../../services/socket";
+import { toast } from "react-hot-toast";
+
+const EMOJI_REACTIONS = ["👍", "🔥", "🚀", "❤️", "🎉", "💡"];
+
+const CommunityChat = ({ eventId, isOrganizer }) => {
+  const { user } = useContext(AuthContext);
+  const [community, setCommunity] = useState(null);
+  const [activeChannel, setActiveChannel] = useState("general");
+  const [messages, setMessages] = useState([]);
+  const [polls, setPolls] = useState([]);
+  const [inputText, setInputText] = useState("");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSending, setIsSending] = useState(false);
+  const [typingUsers, setTypingUsers] = useState(new Set());
+  
+  // Poll Creator Modal
+  const [showPollModal, setShowPollModal] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState("");
+  const [pollOptions, setPollOptions] = useState(["", ""]);
+  const [isSubmittingPoll, setIsSubmittingPoll] = useState(false);
+
+  const socketRef = useRef(null);
+  const messagesEndRef = useRef(null);
+  const typingTimeoutRef = useRef(null);
+
+  // Fetch or Auto-create community
+  useEffect(() => {
+    if (!eventId) return;
+
+    const fetchCommunity = async () => {
+      setIsLoading(true);
+      try {
+        const res = await api.get(`/community/event/${eventId}`);
+        if (res.data?.success) {
+          setCommunity(res.data.community);
+        }
+      } catch (err) {
+        console.error("Failed to load community:", err);
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    fetchCommunity();
+  }, [eventId]);
+
+  // Socket and Channel setup
+  useEffect(() => {
+    if (!community?._id || !activeChannel) return;
+
+    const socket = getSocket();
+    socketRef.current = socket;
+
+    const roomName = `channel_${community._id}_${activeChannel}`;
+    socket.emit("join_channel", `${community._id}_${activeChannel}`);
+
+    // Fetch messages & polls for this channel
+    fetchChannelData(community._id, activeChannel);
+
+    // Socket Event Handlers
+    const handleNewMessage = (msg) => {
+      if (msg.channel === activeChannel) {
+        setMessages((prev) => [...prev, msg]);
+        scrollToBottom();
+      }
+    };
+
+    const handleReaction = (data) => {
+      setMessages((prev) =>
+        prev.map((m) => (m._id === data.messageId ? { ...m, reactions: data.reactions } : m))
+      );
+    };
+
+    const handlePollCreated = (poll) => {
+      if (poll.channel === activeChannel) {
+        setPolls((prev) => [poll, ...prev]);
+        toast("📊 New interactive poll created in channel!");
+      }
+    };
+
+    const handlePollVoted = (poll) => {
+      setPolls((prev) => prev.map((p) => (p._id === poll._id ? poll : p)));
+    };
+
+    const handleUserTyping = (data) => {
+      if (data.channelId === `${community._id}_${activeChannel}` && data.user?._id !== user?.id) {
+        setTypingUsers((prev) => new Set(prev).add(data.user?.name || "Someone"));
+      }
+    };
+
+    const handleUserStopTyping = (data) => {
+      if (data.channelId === `${community._id}_${activeChannel}`) {
+        setTypingUsers((prev) => {
+          const next = new Set(prev);
+          next.delete(data.user?.name || "Someone");
+          return next;
+        });
+      }
+    };
+
+    socket.on("chat_message", handleNewMessage);
+    socket.on("message_reaction", handleReaction);
+    socket.on("poll_created", handlePollCreated);
+    socket.on("poll_voted", handlePollVoted);
+    socket.on("user_typing", handleUserTyping);
+    socket.on("user_stop_typing", handleUserStopTyping);
+
+    return () => {
+      socket.emit("leave_channel", `${community._id}_${activeChannel}`);
+      socket.off("chat_message", handleNewMessage);
+      socket.off("message_reaction", handleReaction);
+      socket.off("poll_created", handlePollCreated);
+      socket.off("poll_voted", handlePollVoted);
+      socket.off("user_typing", handleUserTyping);
+      socket.off("user_stop_typing", handleUserStopTyping);
+    };
+  }, [community?._id, activeChannel, user?.id]);
+
+  const fetchChannelData = async (commId, channelId) => {
+    try {
+      const [msgRes, pollRes] = await Promise.allSettled([
+        api.get(`/community/${commId}/channel/${channelId}/messages`),
+        api.get(`/community/${commId}/channel/${channelId}/polls`),
+      ]);
+
+      if (msgRes.status === "fulfilled" && msgRes.value.data.success) {
+        setMessages(msgRes.value.data.messages || []);
+        scrollToBottom();
+      }
+      if (pollRes.status === "fulfilled" && pollRes.value.data.success) {
+        setPolls(pollRes.value.data.polls || []);
+      }
+    } catch (err) {
+      console.error("Failed to load channel messages/polls:", err);
+    }
+  };
+
+  const scrollToBottom = () => {
+    setTimeout(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }, 100);
+  };
+
+  const handleSendMessage = async (e) => {
+    e?.preventDefault();
+    if (!inputText.trim() || isSending || !community?._id) return;
+
+    setIsSending(true);
+    const text = inputText;
+    setInputText("");
+
+    // Emit stop typing
+    if (socketRef.current) {
+      socketRef.current.emit("stop_typing", {
+        channelId: `${community._id}_${activeChannel}`,
+        user: { _id: user?.id, name: user?.name },
+      });
+    }
+
+    try {
+      const res = await api.post(`/community/${community._id}/channel/${activeChannel}/messages`, {
+        content: text,
+      });
+
+      if (res.data?.success) {
+        // Optimistically append if not duplicated
+        setMessages((prev) => {
+          if (prev.some((m) => m._id === res.data.message._id)) return prev;
+          return [...prev, res.data.message];
+        });
+        scrollToBottom();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to send message.");
+      setInputText(text); // restore
+    } finally {
+      setIsSending(false);
+    }
+  };
+
+  const handleInputChange = (e) => {
+    setInputText(e.target.value);
+
+    // Typing emission throttled
+    if (socketRef.current && community?._id) {
+      socketRef.current.emit("typing", {
+        channelId: `${community._id}_${activeChannel}`,
+        user: { _id: user?.id, name: user?.name },
+      });
+
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      typingTimeoutRef.current = setTimeout(() => {
+        socketRef.current.emit("stop_typing", {
+          channelId: `${community._id}_${activeChannel}`,
+          user: { _id: user?.id, name: user?.name },
+        });
+      }, 2000);
+    }
+  };
+
+  const handleReact = async (messageId, emoji) => {
+    try {
+      const res = await api.post(`/community/messages/${messageId}/react`, { emoji });
+      if (res.data?.success) {
+        setMessages((prev) =>
+          prev.map((m) => (m._id === messageId ? { ...m, reactions: res.data.reactions } : m))
+        );
+      }
+    } catch (err) {
+      toast.error("Reaction failed.");
+    }
+  };
+
+  const handleVotePoll = async (pollId, optionId) => {
+    try {
+      const res = await api.post(`/community/polls/${pollId}/vote`, { optionId });
+      if (res.data?.success) {
+        setPolls((prev) => prev.map((p) => (p._id === pollId ? res.data.poll : p)));
+        toast.success("Vote recorded!");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Voting failed.");
+    }
+  };
+
+  const handleCreatePoll = async (e) => {
+    e.preventDefault();
+    const validOptions = pollOptions.filter((o) => o.trim().length > 0);
+    if (!pollQuestion.trim() || validOptions.length < 2) {
+      toast.error("Please provide a question and at least 2 options.");
+      return;
+    }
+
+    setIsSubmittingPoll(true);
+    try {
+      const res = await api.post(`/community/${community._id}/channel/${activeChannel}/polls`, {
+        question: pollQuestion.trim(),
+        options: validOptions,
+      });
+
+      if (res.data?.success) {
+        toast.success("Poll published to channel!");
+        setShowPollModal(false);
+        setPollQuestion("");
+        setPollOptions(["", ""]);
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to create poll.");
+    } finally {
+      setIsSubmittingPoll(false);
+    }
+  };
+
+  const formatTime = (d) => {
+    if (!d) return "";
+    return new Date(d).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+
+  if (isLoading) {
+    return (
+      <div className="glass-card border border-white/10 p-8 rounded-3xl flex items-center justify-center min-h-[300px]">
+        <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  const channels = community?.channels || [
+    { id: "general", name: "general" },
+    { id: "announcements", name: "announcements" },
+    { id: "submissions", name: "submissions" },
+    { id: "results", name: "results" },
+  ];
+
+  return (
+    <div className="glass-card border border-primary/30 rounded-3xl overflow-hidden shadow-2xl bg-gradient-to-br from-slate-900/95 via-slate-900/90 to-slate-950 flex flex-col md:flex-row h-[650px] relative">
+      
+      {/* ==================================================== */}
+      {/* CHANNELS SIDEBAR (Left) */}
+      {/* ==================================================== */}
+      <div className="w-full md:w-64 bg-slate-950/80 border-b md:border-b-0 md:border-r border-white/10 p-4 flex flex-col justify-between shrink-0">
+        <div className="space-y-4">
+          <div className="flex items-center gap-2 px-2 pb-2 border-b border-white/5">
+            <div className="w-8 h-8 rounded-xl bg-primary/20 text-primary flex items-center justify-center font-bold text-sm">
+              💬
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xs font-black uppercase tracking-wider text-white truncate">
+                {community?.name || "Cohort Community"}
+              </h3>
+              <span className="text-[10px] text-slate-500 font-mono">
+                {community?.members?.length || 1} Members Online
+              </span>
+            </div>
+          </div>
+
+          {/* Channels List */}
+          <div className="space-y-1">
+            <span className="text-[9px] font-extrabold uppercase tracking-widest text-slate-500 px-2">
+              Channels
+            </span>
+            {channels.map((ch) => (
+              <button
+                key={ch.id}
+                onClick={() => setActiveChannel(ch.id)}
+                className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all ${
+                  activeChannel === ch.id
+                    ? "bg-primary text-white shadow-lg shadow-primary/20"
+                    : "text-slate-400 hover:text-white hover:bg-white/5"
+                }`}
+              >
+                <span className="flex items-center gap-2 truncate">
+                  <Hash className="h-3.5 w-3.5" />
+                  <span>{ch.name}</span>
+                </span>
+                {ch.type === "announcement" && (
+                  <span className="text-[8px] uppercase tracking-wider bg-amber-500/20 text-amber-400 px-1.5 py-0.5 rounded">
+                    Brdcst
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Sidebar Footer: Create Poll button */}
+        <div className="pt-3 border-t border-white/5">
+          <button
+            onClick={() => setShowPollModal(true)}
+            className="w-full py-2 px-3 rounded-xl bg-secondary/15 hover:bg-secondary/25 border border-secondary/30 text-secondary text-xs font-bold flex items-center justify-center gap-2 transition-all shadow-sm"
+          >
+            <BarChart2 className="h-4 w-4" />
+            <span>Create Live Poll</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ==================================================== */}
+      {/* CHAT MAIN FEED (Right) */}
+      {/* ==================================================== */}
+      <div className="flex-1 flex flex-col justify-between bg-slate-900/40 min-w-0">
+        
+        {/* Channel Header Bar */}
+        <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between bg-slate-950/40">
+          <div className="flex items-center gap-2">
+            <Hash className="h-4 w-4 text-primary" />
+            <h4 className="text-sm font-extrabold text-white capitalize">{activeChannel}</h4>
+            <span className="text-xs text-slate-500">|</span>
+            <p className="text-[11px] text-slate-400 truncate max-w-sm hidden sm:inline">
+              {channels.find((c) => c.id === activeChannel)?.description || "Live chat & collaboration"}
+            </p>
+          </div>
+        </div>
+
+        {/* Messages & Polls Stream Area */}
+        <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4">
+          
+          {/* Active Polls in this Channel */}
+          {polls.length > 0 && (
+            <div className="space-y-3">
+              {polls.map((poll) => {
+                const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
+                const hasVoted = poll.options.some((o) => o.votes.includes(user?.id));
+
+                return (
+                  <div key={poll._id} className="glass-card border border-secondary/40 p-4 rounded-2xl bg-slate-950/70 space-y-3 shadow-lg">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm">📊</span>
+                        <h5 className="text-xs font-extrabold text-white">{poll.question}</h5>
+                      </div>
+                      <span className="text-[10px] text-slate-500 font-mono">
+                        {totalVotes} total votes
+                      </span>
+                    </div>
+
+                    {/* Poll Options with Percentage Bars */}
+                    <div className="space-y-2">
+                      {poll.options.map((opt) => {
+                        const optVotes = opt.votes.length;
+                        const percent = totalVotes > 0 ? Math.round((optVotes / totalVotes) * 100) : 0;
+                        const isSelected = opt.votes.includes(user?.id);
+
+                        return (
+                          <button
+                            key={opt.id}
+                            onClick={() => handleVotePoll(poll._id, opt.id)}
+                            className={`w-full relative overflow-hidden rounded-xl border p-2.5 text-left transition-all group ${
+                              isSelected
+                                ? "border-secondary bg-secondary/15"
+                                : "border-white/10 bg-slate-900/60 hover:border-white/25"
+                            }`}
+                          >
+                            {/* Background percentage fill */}
+                            <div
+                              className="absolute left-0 top-0 bottom-0 bg-secondary/20 transition-all duration-500 rounded-l-xl"
+                              style={{ width: `${percent}%` }}
+                            />
+
+                            <div className="relative z-10 flex items-center justify-between text-xs">
+                              <span className="font-semibold text-white group-hover:text-secondary transition-colors">
+                                {isSelected && "✓ "}
+                                {opt.text}
+                              </span>
+                              <span className="text-[10px] font-black text-slate-400 font-mono">
+                                {percent}% ({optVotes})
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Empty State */}
+          {messages.length === 0 && polls.length === 0 ? (
+            <div className="text-center py-20">
+              <MessageSquare className="h-10 w-10 text-slate-600 mx-auto mb-2 opacity-60" />
+              <p className="text-xs font-bold text-slate-400">No messages in #{activeChannel} yet.</p>
+              <p className="text-[11px] text-slate-500 mt-0.5">Start the conversation or create a poll!</p>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isSelf = msg.sender?._id === user?.id;
+
+              return (
+                <div
+                  key={msg._id}
+                  className={`flex items-start gap-3 group animate-in fade-in duration-200 ${
+                    isSelf ? "flex-row-reverse" : ""
+                  }`}
+                >
+                  {/* Sender Avatar */}
+                  <div className="w-8 h-8 rounded-xl bg-slate-800 border border-white/10 flex items-center justify-center shrink-0 overflow-hidden text-xs font-bold text-primary">
+                    {msg.sender?.avatar ? (
+                      <img src={msg.sender.avatar} alt={msg.sender?.name} className="w-full h-full object-cover" />
+                    ) : (
+                      msg.sender?.name?.slice(0, 2).toUpperCase() || "EB"
+                    )}
+                  </div>
+
+                  {/* Message Bubble */}
+                  <div className={`space-y-1.5 max-w-[80%] ${isSelf ? "items-end text-right" : ""}`}>
+                    <div className="flex items-center gap-2 text-[10px]">
+                      <span className="font-bold text-slate-300">{msg.sender?.name || "Participant"}</span>
+                      {msg.sender?.role === "organizer" && (
+                        <span className="text-[8px] uppercase font-extrabold px-1.5 py-0.2 rounded bg-primary/20 text-primary border border-primary/30">
+                          Host
+                        </span>
+                      )}
+                      <span className="text-slate-500 font-mono">{formatTime(msg.createdAt)}</span>
+                    </div>
+
+                    <div
+                      className={`p-3 rounded-2xl text-xs leading-relaxed inline-block text-left shadow-md ${
+                        isSelf
+                          ? "bg-primary text-white rounded-tr-none"
+                          : "bg-slate-800/80 border border-white/10 text-slate-200 rounded-tl-none"
+                      }`}
+                    >
+                      {msg.content}
+                    </div>
+
+                    {/* Reactions Tray */}
+                    <div className={`flex items-center gap-1 flex-wrap ${isSelf ? "justify-end" : "justify-start"}`}>
+                      {msg.reactions?.map((r, rIdx) => (
+                        <button
+                          key={rIdx}
+                          onClick={() => handleReact(msg._id, r.emoji)}
+                          className={`px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 border transition-all ${
+                            r.users?.includes(user?.id)
+                              ? "bg-primary/20 border-primary text-primary"
+                              : "bg-slate-900 border-white/10 text-slate-400 hover:text-white"
+                          }`}
+                        >
+                          <span>{r.emoji}</span>
+                          <span className="font-mono">{r.users?.length}</span>
+                        </button>
+                      ))}
+
+                      {/* Add Reaction Quick Triggers */}
+                      <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5 bg-slate-950/80 border border-white/10 rounded-full px-1.5 py-0.5">
+                        {EMOJI_REACTIONS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            onClick={() => handleReact(msg._id, emoji)}
+                            className="hover:scale-125 transition-transform p-0.5 text-xs"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+
+          <div ref={messagesEndRef} />
+        </div>
+
+        {/* Typing Indicators */}
+        {typingUsers.size > 0 && (
+          <div className="px-5 py-1 text-[10px] text-slate-400 italic flex items-center gap-1">
+            <span className="h-1.5 w-1.5 rounded-full bg-secondary animate-ping" />
+            <span>{Array.from(typingUsers).join(", ")} is typing...</span>
+          </div>
+        )}
+
+        {/* Input Bar */}
+        <form onSubmit={handleSendMessage} className="p-3.5 border-t border-white/10 bg-slate-950/60 flex items-center gap-2">
+          <input
+            type="text"
+            value={inputText}
+            onChange={handleInputChange}
+            placeholder={`Message #${activeChannel}...`}
+            className="flex-1 bg-slate-900 border border-white/10 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-primary"
+          />
+
+          <button
+            type="submit"
+            disabled={!inputText.trim() || isSending}
+            className="btn-primary p-2.5 rounded-xl disabled:opacity-40 transition-all flex items-center justify-center"
+          >
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+
+      </div>
+
+      {/* ==================================================== */}
+      {/* POLL CREATOR MODAL */}
+      {/* ==================================================== */}
+      {showPollModal && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md">
+          <div className="glass-card border border-secondary/30 p-6 rounded-2xl max-w-md w-full bg-slate-900 space-y-4">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <BarChart2 className="h-4 w-4 text-secondary" />
+                <span>Create Interactive Poll</span>
+              </h4>
+              <button onClick={() => setShowPollModal(false)} className="text-slate-400 hover:text-white">
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreatePoll} className="space-y-3">
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-400">Question</label>
+                <input
+                  type="text"
+                  required
+                  value={pollQuestion}
+                  onChange={(e) => setPollQuestion(e.target.value)}
+                  placeholder="e.g. Which track are you most excited about?"
+                  className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-[10px] font-bold uppercase text-slate-400">Options</label>
+                {pollOptions.map((opt, idx) => (
+                  <input
+                    key={idx}
+                    type="text"
+                    required
+                    value={opt}
+                    onChange={(e) => {
+                      const copy = [...pollOptions];
+                      copy[idx] = e.target.value;
+                      setPollOptions(copy);
+                    }}
+                    placeholder={`Option ${idx + 1}`}
+                    className="w-full bg-slate-950 border border-white/10 rounded-xl p-2 text-xs text-white"
+                  />
+                ))}
+
+                {pollOptions.length < 5 && (
+                  <button
+                    type="button"
+                    onClick={() => setPollOptions([...pollOptions, ""])}
+                    className="text-[11px] font-bold text-secondary hover:underline"
+                  >
+                    + Add Option
+                  </button>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPollModal(false)}
+                  className="px-3 py-1.5 rounded-xl border border-white/10 text-xs font-bold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPoll}
+                  className="btn-primary px-4 py-1.5 text-xs font-bold flex items-center gap-1"
+                >
+                  <BarChart2 className="h-3.5 w-3.5" />
+                  <span>{isSubmittingPoll ? "Publishing..." : "Publish Poll"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};
+
+export default CommunityChat;

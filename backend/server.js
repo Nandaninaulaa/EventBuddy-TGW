@@ -1,0 +1,138 @@
+require("dotenv").config();
+const express = require("express");
+const mongoose = require("mongoose");
+const cors = require("cors");
+const helmet = require("helmet");
+const rateLimit = require("express-rate-limit");
+const mongoSanitize = require("express-mongo-sanitize");
+const { errorHandler } = require("./utils/errorHandler");
+const path = require("path");
+
+const http = require("http");
+const passport = require("./utils/passport");
+const { initSocket } = require("./socket");
+
+const app = express();
+const server = http.createServer(app);
+
+// Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
+app.set("trust proxy", 1);
+
+// Initialize Socket.io
+initSocket(server);
+
+// Initialize Passport
+app.use(passport.initialize());
+
+// Set security HTTP headers
+app.use(helmet());
+
+// Limit JSON payload size to 10mb
+app.use(express.json({ limit: "10mb" }));
+
+// Enable CORS for client domain requests
+app.use(
+  cors({
+    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    credentials: true,
+  })
+);
+
+// Prevent NoSQL Query Injection attacks
+app.use(mongoSanitize());
+
+// Global API Rate Limiter (Production DoS protection with local development bypass)
+const globalLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 1000, // 1000 requests per IP per window in production
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => {
+    // Completely bypass rate limiting in development or for local test traffic
+    if (process.env.NODE_ENV !== "production") return true;
+    const ip = req.ip || req.connection?.remoteAddress || "";
+    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
+  },
+  message: {
+    success: false,
+    message: "Too many requests from this IP. Please try again after 15 minutes.",
+  },
+});
+
+// Apply global rate limiter on all /api routes
+app.use("/api", globalLimiter);
+
+// Serve uploaded files statically
+app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+
+// Mount API Routes
+app.use("/api/auth", require("./routes/auth"));
+app.use("/api/events", require("./routes/events"));
+app.use("/api/tracks", require("./routes/tracks"));
+app.use("/api/registrations", require("./routes/registrations"));
+app.use("/api/submissions", require("./routes/submissions"));
+app.use("/api/forms", require("./routes/forms"));
+app.use("/api/email-scheduler", require("./routes/emailScheduler"));
+require("./utils/emailCron"); // Start cron on boot
+app.use("/api/matching", require("./routes/matching"));
+app.use("/api/admin", require("./routes/admin"));
+app.use("/api/rounds", require("./routes/rounds"));
+app.use("/api/announcements", require("./routes/announcements"));
+app.use("/api/community", require("./routes/community"));
+
+// Healthcheck Route
+app.get("/api/health", (req, res) => {
+  res.status(200).json({ success: true, message: "EventBuddy API is online" });
+});
+
+// Live Platform Stats (Public)
+app.get("/api/stats", async (req, res) => {
+  try {
+    const User = require("./models/User");
+    const Event = require("./models/Event");
+    const Submission = require("./models/Submission");
+
+    const [userCount, eventCount, submissionCount] = await Promise.all([
+      User.countDocuments({ isVerified: true }),
+      Event.countDocuments({ status: { $in: ["published", "ongoing", "completed"] } }),
+      Submission.countDocuments()
+    ]);
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        users: userCount,
+        events: eventCount,
+        submissions: submissionCount
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, stats: { users: 0, events: 0, submissions: 0 } });
+  }
+});
+
+// Capture non-existent routes
+app.use("*", (req, res, next) => {
+  const { AppError } = require("./utils/errorHandler");
+  next(new AppError(`Cannot find endpoint ${req.originalUrl} on this server.`, 404));
+});
+
+// Global Error Handler Middleware
+app.use(errorHandler);
+
+// Establish database connection and start Express port listener
+const PORT = process.env.PORT || 5000;
+const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/EventBuddy";
+
+mongoose
+  .connect(MONGO_URI)
+  .then(() => {
+    console.log("Connected successfully to MongoDB Atlas.");
+    server.listen(PORT, () => {
+      console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
+    });
+  })
+  .catch((err) => {
+    console.error("MongoDB Atlas connection failure:", err);
+    process.exit(1);
+  });

@@ -1,0 +1,678 @@
+const express = require("express");
+const router = express.Router();
+const Event = require("../models/Event");
+const Track = require("../models/Track");
+const { protect, authorize } = require("../middlewares/auth");
+const { AppError } = require("../utils/errorHandler");
+const { z } = require("zod");
+const { getMaxTokens } = require("../utils/aiConfig");
+
+// Zod validation schema for Event payload
+const eventValidationSchema = z.object({
+  title: z.string().min(3, "Title must be at least 3 characters long"),
+  description: z.string().min(10, "Description must be at least 10 characters long"),
+  category: z.enum(["hackathon", "seminar", "conference", "workshop", "competition", "other"]),
+  eventType: z.enum(["virtual", "physical", "hybrid"]),
+  location: z.string().optional().default(""),
+  virtualLink: z.string().optional().default(""),
+  registrationStart: z.string().nullable().optional(),
+  registrationEnd: z.string().nullable().optional(),
+  eventStart: z.string().min(1, "Event start date is required"),
+  eventEnd: z.string().min(1, "Event end date is required"),
+  submissionDeadline: z.string().nullable().optional(),
+  maxParticipants: z.number().nullable().optional(),
+  status: z.enum(["draft", "published", "ongoing", "completed", "cancelled"]).optional().default("draft"),
+  visibility: z.enum(["public", "private"]).optional().default("public"),
+  allowSolo: z.boolean().optional().default(true),
+  allowTeam: z.boolean().optional().default(true),
+  minTeamSize: z.number().optional().default(2),
+  maxTeamSize: z.number().optional().default(4)
+}).refine(data => {
+  const start = new Date(data.eventStart);
+  const end = new Date(data.eventEnd);
+  return start < end;
+}, {
+  message: "Event end date must be after event start date",
+  path: ["eventEnd"]
+}).refine(data => {
+  if (data.registrationStart && data.registrationEnd) {
+    const rStart = new Date(data.registrationStart);
+    const rEnd = new Date(data.registrationEnd);
+    return rStart < rEnd;
+  }
+  return true;
+}, {
+  message: "Registration end date must be after registration start date",
+  path: ["registrationEnd"]
+}).refine(data => {
+  if (data.registrationEnd && data.eventStart) {
+    const rEnd = new Date(data.registrationEnd);
+    const start = new Date(data.eventStart);
+    return rEnd <= start;
+  }
+  return true;
+}, {
+  message: "Registration end date must be before or equal to event start date",
+  path: ["registrationEnd"]
+}).refine(data => {
+  if (data.submissionDeadline && data.eventEnd) {
+    const subDead = new Date(data.submissionDeadline);
+    const end = new Date(data.eventEnd);
+    return subDead <= end;
+  }
+  return true;
+}, {
+  message: "Submission deadline must occur before the event end date",
+  path: ["submissionDeadline"]
+}).refine(data => {
+  return data.allowSolo || data.allowTeam;
+}, {
+  message: "You must allow either Solo or Team participation",
+  path: ["allowSolo"]
+});
+
+// @route   POST /api/events
+// @desc    Create a new event (Organizer only)
+router.post("/", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const parseResult = eventValidationSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      const errorMsg = parseResult.error.errors.map(err => `${err.path.join(".")}: ${err.message}`).join(", ");
+      return next(new AppError(errorMsg, 400));
+    }
+
+    const eventData = {
+      ...parseResult.data,
+      organizer: req.user._id,
+      // Parse ISO Date strings
+      registrationStart: parseResult.data.registrationStart ? new Date(parseResult.data.registrationStart) : null,
+      registrationEnd: parseResult.data.registrationEnd ? new Date(parseResult.data.registrationEnd) : null,
+      eventStart: new Date(parseResult.data.eventStart),
+      eventEnd: new Date(parseResult.data.eventEnd),
+      submissionDeadline: parseResult.data.submissionDeadline ? new Date(parseResult.data.submissionDeadline) : null,
+    };
+
+    const newEvent = await Event.create(eventData);
+    res.status(201).json({
+      success: true,
+      event: newEvent
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/events
+// @desc    Retrieve all public published events (Guest & Public access)
+router.get("/", async (req, res, next) => {
+  try {
+    const { category, search } = req.query;
+    const page = parseInt(req.query.page, 10) || 1;
+    const limit = parseInt(req.query.limit, 10) || 10;
+    const skip = (page - 1) * limit;
+
+    const query = { status: "published", visibility: "public" };
+
+    if (category && category !== "all") {
+      query.category = category;
+    }
+
+    if (search) {
+      query.title = { $regex: search, $options: "i" };
+    }
+
+    const totalCount = await Event.countDocuments(query);
+    const events = await Event.find(query)
+      .populate("organizer", "name avatar email")
+      .sort({ eventStart: 1 })
+      .skip(skip)
+      .limit(limit);
+
+    const eventsWithTrackCount = await Promise.all(
+      events.map(async (event) => {
+        const trackCount = await Track.countDocuments({ event: event._id });
+        return {
+          ...event.toObject(),
+          trackCount
+        };
+      })
+    );
+
+    res.status(200).json({
+      success: true,
+      events: eventsWithTrackCount,
+      totalPages: Math.ceil(totalCount / limit),
+      currentPage: page,
+      totalCount
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/events/organizer/stats
+// @desc    Retrieve aggregated metrics for organizer command center
+router.get("/organizer/stats", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const Registration = require("../models/Registration");
+    const Submission = require("../models/Submission");
+
+    const events = await Event.find({ organizer: req.user._id });
+    const eventIds = events.map(e => e._id);
+
+    const [totalRegistrations, liveEventsCount, pendingReviews, screeningPendingCount] = await Promise.all([
+      Registration.countDocuments({ event: { $in: eventIds }, status: "registered" }),
+      Event.countDocuments({ organizer: req.user._id, status: { $in: ["published", "ongoing"] } }),
+      Submission.countDocuments({ event: { $in: eventIds }, status: { $in: ["submitted", "under_review"] } }),
+      Submission.countDocuments({ event: { $in: eventIds }, status: "screening_pending" }),
+    ]);
+
+    res.status(200).json({
+      success: true,
+      stats: {
+        totalEvents: events.length,
+        totalRegistrations,
+        liveEvents: liveEventsCount,
+        pendingReviews,
+        screeningQueue: screeningPendingCount,
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/events/nearby
+// @desc    Find events near geolocation coordinates with radius filter & distance calculation
+router.get("/nearby", async (req, res, next) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const radiusKm = parseFloat(req.query.radius) || 50;
+    const { category, status } = req.query;
+
+    const query = {
+      visibility: "public",
+      status: status && status !== "All" ? status.toLowerCase() : { $in: ["published", "ongoing"] },
+    };
+
+    if (category && category !== "All") {
+      query.category = category.toLowerCase();
+    }
+
+    const events = await Event.find(query).populate("organizer", "name email");
+
+    if (isNaN(lat) || isNaN(lng)) {
+      // Fallback: return sorted events without distance
+      return res.status(200).json({
+        success: true,
+        count: events.length,
+        events: events.map((e) => ({ ...e.toObject(), distanceKm: null })),
+      });
+    }
+
+    // Haversine distance calculator
+    const haversine = (lat1, lon1, lat2, lon2) => {
+      const R = 6371; // Earth radius in km
+      const dLat = ((lat2 - lat1) * Math.PI) / 180;
+      const dLon = ((lon2 - lon1) * Math.PI) / 180;
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos((lat1 * Math.PI) / 180) *
+          Math.cos((lat2 * Math.PI) / 180) *
+          Math.sin(dLon / 2) *
+          Math.sin(dLon / 2);
+      const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      return R * c;
+    };
+
+    // Calculate distance and filter by radius
+    const nearbyEvents = events
+      .map((e) => {
+        const coords = e.locationGeo?.coordinates;
+        let distance = null;
+        if (coords && (coords[0] !== 0 || coords[1] !== 0)) {
+          // coords is [lng, lat]
+          distance = haversine(lat, lng, coords[1], coords[0]);
+        } else {
+          // Virtual or unassigned default distance
+          distance = e.eventType === "virtual" ? 0 : null;
+        }
+
+        return {
+          ...e.toObject(),
+          distanceKm: distance !== null ? Math.round(distance * 10) / 10 : null,
+        };
+      })
+      .filter((e) => e.distanceKm === null || e.distanceKm <= radiusKm)
+      .sort((a, b) => {
+        if (a.distanceKm === null) return 1;
+        if (b.distanceKm === null) return -1;
+        return a.distanceKm - b.distanceKm;
+      });
+
+    res.status(200).json({
+      success: true,
+      count: nearbyEvents.length,
+      userLocation: { lat, lng, radiusKm },
+      events: nearbyEvents,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/events/organizer
+// @desc    Retrieve events created by the logged in organizer (Organizer only)
+router.get("/organizer", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const events = await Event.find({ organizer: req.user._id }).sort({ createdAt: -1 });
+    res.status(200).json({
+      success: true,
+      events,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   GET /api/events/recommended
+// @desc    AI-powered event recommendations for a participant based on their skills
+router.get("/recommended", protect, authorize("participant"), async (req, res, next) => {
+  try {
+    const User = require("../models/User");
+    const user = await User.findById(req.user._id);
+    const skills = user?.skills || [];
+    
+    // Find published events the user is NOT already registered for
+    const Registration = require("../models/Registration");
+    const registeredEventIds = (await Registration.find({ participant: req.user._id }).select("event")).map(r => r.event.toString());
+    
+    const events = await Event.find({
+      status: { $in: ["published", "ongoing"] },
+      visibility: "public",
+      _id: { $nin: registeredEventIds }
+    }).populate("organizer", "name").limit(20);
+    
+    // Simple skill-based scoring: match skills to event category/description
+    const scored = events.map(ev => {
+      const evText = `${ev.title} ${ev.description} ${ev.category}`.toLowerCase();
+      const score = skills.reduce((s, skill) => s + (evText.includes(skill.toLowerCase()) ? 1 : 0), 0);
+      return { ...ev.toObject(), relevanceScore: score };
+    });
+    
+    const sorted = scored.sort((a, b) => b.relevanceScore - a.relevanceScore).slice(0, 6);
+    
+    res.status(200).json({ success: true, events: sorted });
+  } catch (err) { next(err); }
+});
+
+// @route   GET /api/events/:id
+// @desc    Retrieve single event details by ID
+router.get("/:id", async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id).populate("organizer", "name email avatar");
+    if (!event) {
+      return next(new AppError("Event not found.", 404));
+    }
+
+    // If event is draft or private, only the organizer can view it
+    if (event.status === "draft" || event.visibility === "private") {
+      const jwt = require("jsonwebtoken");
+      const authHeader = req.headers.authorization;
+      let isOwner = false;
+
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        try {
+          const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+          isOwner = decoded.id === event.organizer._id.toString();
+        } catch (_) { /* invalid token = treat as guest */ }
+      }
+
+      if (!isOwner) {
+        return next(new AppError("Access denied to this private event resource.", 403));
+      }
+    }
+
+    res.status(200).json({ success: true, event });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   PUT /api/events/:id
+// @desc    Update an existing event (Organizer only, owner check)
+router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    let event = await Event.findById(req.params.id);
+    if (!event) {
+      return next(new AppError("Event not found.", 404));
+    }
+
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("You do not have permission to update this event.", 403));
+    }
+
+    const parseResult = eventValidationSchema.safeParse(req.body);
+    if (!parseResult.success) {
+      const errorMsg = parseResult.error.errors.map(err => `${err.path.join(".")}: ${err.message}`).join(", ");
+      return next(new AppError(errorMsg, 400));
+    }
+
+    const updatedData = {
+      ...parseResult.data,
+      registrationStart: parseResult.data.registrationStart ? new Date(parseResult.data.registrationStart) : null,
+      registrationEnd: parseResult.data.registrationEnd ? new Date(parseResult.data.registrationEnd) : null,
+      eventStart: new Date(parseResult.data.eventStart),
+      eventEnd: new Date(parseResult.data.eventEnd),
+      submissionDeadline: parseResult.data.submissionDeadline ? new Date(parseResult.data.submissionDeadline) : null,
+    };
+
+    const updatedEvent = await Event.findByIdAndUpdate(
+      req.params.id,
+      { $set: updatedData },
+      { new: true, runValidators: true }
+    ).populate("organizer", "name email avatar");
+
+    res.status(200).json({
+      success: true,
+      event: updatedEvent
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/events/:id
+// @desc    Delete an event (Organizer only, owner check)
+router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) {
+      return next(new AppError("Event not found.", 404));
+    }
+
+    // Owner check
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("You do not have permission to delete this event.", 403));
+    }
+
+    // Require cascade models locally to avoid circular dependency / cluttering top imports
+    const Registration = require("../models/Registration");
+    const Submission = require("../models/Submission");
+    const Form = require("../models/Form");
+    const FormResponse = require("../models/FormResponse");
+    const ScheduledEmail = require("../models/ScheduledEmail");
+
+    // Remove associated tracks
+    await Track.deleteMany({ event: req.params.id });
+
+    // Remove registrations
+    await Registration.deleteMany({ event: req.params.id });
+
+    // Remove submissions
+    await Submission.deleteMany({ event: req.params.id });
+
+    // Find and remove associated forms & form responses
+    const forms = await Form.find({ event: req.params.id });
+    const formIds = forms.map(form => form._id);
+    if (formIds.length > 0) {
+      await FormResponse.deleteMany({ form: { $in: formIds } });
+    }
+    await Form.deleteMany({ event: req.params.id });
+
+    // Remove scheduled emails
+    await ScheduledEmail.deleteMany({ event: req.params.id });
+
+    // Remove event
+    await Event.findByIdAndDelete(req.params.id);
+
+    res.status(200).json({
+      success: true,
+      message: "Event and all associated tracks, registrations, submissions, forms, responses, and scheduled emails deleted successfully."
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   PUT /api/events/:id/status
+// @desc    Quick update status (Organizer only, owner check)
+router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const { status } = req.body;
+    if (!status) {
+      return next(new AppError("Status parameter is required.", 400));
+    }
+
+    const event = await Event.findById(req.params.id);
+    if (!event) {
+      return next(new AppError("Event not found.", 404));
+    }
+
+    // Owner check
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("You do not have permission to update this event.", 403));
+    }
+
+    event.status = status;
+    await event.save();
+
+    res.status(200).json({
+      success: true,
+      event
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   POST /api/events/ai-generate-idea
+// @desc    Generate interactive hackathon blueprint using OpenRouter AI
+router.post("/ai-generate-idea", async (req, res, next) => {
+  try {
+    const openRouterClient = require("../utils/openRouterClient");
+    const { topic, category } = req.body;
+    
+    if (!topic) {
+      return next(new AppError("Topic or theme is required.", 400));
+    }
+
+    const systemPrompt = `
+You are a world-class hackathon architect. Based on the user's theme/topic, generate an exciting, modern hackathon blueprint.
+Return a raw JSON object (no markdown code blocks, no extra text) matching this format:
+{
+  "title": "<Catchy Hackathon Name>",
+  "tagline": "<1-line inspiring slogan>",
+  "description": "<2-sentence description of the challenge>",
+  "suggestedCategory": "<Category like AI/ML, Web3, FinTech, Healthcare, Open Innovation>",
+  "tracks": [
+    {
+      "name": "<Track 1 Name>",
+      "problemStatement": "<Concise track objective>",
+      "techStack": ["<Tech 1>", "<Tech 2>", "<Tech 3>"]
+    },
+    {
+      "name": "<Track 2 Name>",
+      "problemStatement": "<Concise track objective>",
+      "techStack": ["<Tech 1>", "<Tech 2>", "<Tech 3>"]
+    }
+  ],
+  "recommendedPrizes": ["<Prize 1>", "<Prize 2>"],
+  "proTips": ["<Tip for organizers>", "<Tip for participants>"]
+}
+`;
+
+    const userPrompt = `Theme: ${topic}\nPreferred Category: ${category || "General Tech"}`;
+
+    let aiResponse;
+    try {
+      aiResponse = await openRouterClient.chat.completions.create({
+        model: "openai/gpt-4o-mini",
+        max_tokens: getMaxTokens(1500),
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt }
+        ],
+        response_format: { type: "json_object" }
+      });
+    } catch (aiErr) {
+      const status = aiErr?.status || aiErr?.response?.status;
+      if (status === 402) return next(new AppError("AI credits exhausted. Please top up your OpenRouter balance.", 402));
+      if (status === 429) return next(new AppError("AI rate limit reached. Please try again in a moment.", 429));
+      if (aiErr.code === "ECONNABORTED" || aiErr.code === "ETIMEDOUT") return next(new AppError("AI request timed out. Please try again.", 504));
+      return next(aiErr);
+    }
+
+    const content = aiResponse.choices[0].message.content;
+    const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
+    const result = JSON.parse(cleanedJson);
+
+    res.status(200).json({
+      success: true,
+      idea: result
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+
+// @route   POST /api/events/:id/banner
+// @desc    Upload an event banner image (Organizer only, owner check)
+router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
+  const { bannerUpload } = require("../middlewares/fileUpload");
+  return bannerUpload.single("banner");
+})(), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) {
+      return next(new AppError("Event not found.", 404));
+    }
+
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("You do not have permission to manage this event.", 403));
+    }
+
+    if (!req.file) {
+      return next(new AppError("Please upload a banner image file.", 400));
+    }
+
+    const storageService = require("../utils/storageService");
+
+    // Delete existing banner if there is one
+    if (event.bannerUrl) {
+      await storageService.delete(event.bannerUrl).catch(err => {
+        console.error("Failed to delete old banner from storage:", err);
+      });
+    }
+
+    // Upload new banner to Cloudinary
+    const bannerUrl = await storageService.upload(req.file, "banners");
+
+    event.bannerUrl = bannerUrl;
+    await event.save();
+
+    res.status(200).json({
+      success: true,
+      message: "Event banner uploaded successfully!",
+      event: {
+        id: event._id,
+        title: event.title,
+        bannerUrl: event.bannerUrl
+      }
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   PUT /api/events/:id/evaluation-criteria
+// @desc    Set custom evaluation rubric/criteria for an event (Organizer only)
+router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) return next(new AppError("Event not found.", 404));
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("Not authorized to update this event.", 403));
+    }
+
+    const { criteria } = req.body;
+    if (!Array.isArray(criteria)) {
+      return next(new AppError("Please provide an array of evaluation criteria.", 400));
+    }
+
+    // Validate total weight sums to 100
+    const totalWeight = criteria.reduce((sum, c) => sum + (parseFloat(c.weight) || 0), 0);
+    if (criteria.length > 0 && Math.abs(totalWeight - 100) > 1) {
+      return next(new AppError(`Evaluation criteria weights must sum to 100. Current total: ${totalWeight}`, 400));
+    }
+
+    event.evaluationCriteria = criteria.map(c => ({
+      name: c.name?.trim(),
+      description: c.description?.trim() || "",
+      weight: parseFloat(c.weight) || 25
+    }));
+    await event.save();
+
+    res.status(200).json({ success: true, evaluationCriteria: event.evaluationCriteria });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   POST /api/events/:id/judges
+// @desc    Add a judge to an event (Organizer only)
+router.post("/:id/judges", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) return next(new AppError("Event not found.", 404));
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("Not authorized to manage judges for this event.", 403));
+    }
+
+    const { email, name } = req.body;
+    if (!email) return next(new AppError("Judge email is required.", 400));
+
+    // Prevent duplicates
+    const alreadyAdded = event.judges.some(j => j.email === email.toLowerCase());
+    if (alreadyAdded) return next(new AppError("This judge is already added to this event.", 400));
+
+    // Try to find existing user
+    const User = require("../models/User");
+    const existingUser = await User.findOne({ email: email.toLowerCase() });
+
+    event.judges.push({
+      user: existingUser?._id || null,
+      email: email.toLowerCase(),
+      name: name || existingUser?.name || email,
+      invitedAt: new Date()
+    });
+    await event.save();
+
+    res.status(200).json({ success: true, judges: event.judges });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// @route   DELETE /api/events/:id/judges/:email
+// @desc    Remove a judge from an event (Organizer only)
+router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.id);
+    if (!event) return next(new AppError("Event not found.", 404));
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("Not authorized to manage judges for this event.", 403));
+    }
+
+    event.judges = event.judges.filter(j => j.email !== decodeURIComponent(req.params.email));
+    await event.save();
+
+    res.status(200).json({ success: true, judges: event.judges });
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;

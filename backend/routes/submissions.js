@@ -1,0 +1,848 @@
+const express = require("express");
+const router = express.Router();
+const Submission = require("../models/Submission");
+const Event = require("../models/Event");
+const Registration = require("../models/Registration");
+const Track = require("../models/Track");
+const { protect, authorize } = require("../middlewares/auth");
+const { AppError } = require("../utils/errorHandler");
+const { upload, validateFileContent } = require("../middlewares/fileUpload");
+const storageService = require("../utils/storageService");
+const screeningQueue = require("../utils/screeningQueue");
+const aiService = require("../utils/aiService");
+const { sendMailHelper } = require("../utils/emailService");
+
+// Lazy load export libraries
+let ExcelJS = null;
+let PDFDocument = null;
+
+try {
+  ExcelJS = require("exceljs");
+} catch (e) {}
+
+try {
+  PDFDocument = require("pdfkit");
+} catch (e) {}
+
+// @route   POST /api/submissions/event/:eventId
+// @desc    Submit a project file for an event (Participant only, must be registered)
+router.post(
+  "/event/:eventId",
+  protect,
+  authorize("participant"),
+  upload.single("file"),
+  validateFileContent,
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      // Must be published or ongoing
+      if (!["published", "ongoing"].includes(event.status)) {
+        return next(new AppError("This event is not currently accepting submissions.", 400));
+      }
+
+      // Check submission deadline
+      if (event.submissionDeadline && new Date(event.submissionDeadline) < new Date()) {
+        return next(new AppError("The submission deadline for this event has passed.", 400));
+      }
+
+      // Verify participant is registered (either as leader or teammate)
+      const registration = await Registration.findOne({
+        event: event._id,
+        $or: [
+          { participant: req.user._id },
+          { "teamMembers.email": req.user.email }
+        ],
+        status: "registered",
+      });
+
+      if (!registration) {
+        return next(
+          new AppError("You must have a confirmed registration for this event before submitting.", 403)
+        );
+      }
+
+      // Check for existing submission for this team or participant
+      const existingSubmission = await Submission.findOne({
+        event: event._id,
+        $or: [
+          { participant: req.user._id },
+          { participant: registration.participant },
+          { "teamMembers.email": req.user.email },
+          ...(registration.registrationType === "team"
+            ? [
+                { "teamMembers.email": { $in: registration.teamMembers.map(m => m.email) } }
+              ]
+            : [])
+        ]
+      });
+
+      if (existingSubmission) {
+        return next(
+          new AppError(
+            "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.",
+            400
+          )
+        );
+      }
+
+      // Upload file via storage service
+      const fileUrl = await storageService.upload(req.file, "submissions");
+
+      const { projectTitle, projectDescription, trackId, repoUrl, demoUrl, videoUrl, roundId } = req.body;
+
+      if (!projectTitle || !projectDescription) {
+        // Clean up uploaded file
+        await storageService.delete(fileUrl);
+        return next(new AppError("Project title and description are required.", 400));
+      }
+
+      // Pull team details directly from registration record
+      const submissionTeamName = registration.registrationType === "team" ? registration.teamName : "";
+      const submissionTeamMembers = registration.registrationType === "team" 
+        ? registration.teamMembers.map(m => ({ name: m.name, email: m.email }))
+        : [];
+
+      const submission = await Submission.create({
+        event: event._id,
+        participant: req.user._id,
+        track: trackId || null,
+        round: roundId || null,
+        teamName: submissionTeamName,
+        teamMembers: submissionTeamMembers,
+        projectTitle,
+        projectDescription,
+        repoUrl: repoUrl || "",
+        demoUrl: demoUrl || "",
+        videoUrl: videoUrl || "",
+        fileUrl,
+        fileName: req.file.originalname,
+        fileSize: req.file.size,
+        fileType: req.file.originalname.split(".").pop().toLowerCase(),
+        status: "screening_pending"
+      });
+
+      // Trigger background screening process
+      screeningQueue.enqueue(submission._id);
+
+      // Send confirmation email
+      try {
+        const { submissionConfirmationTemplate } = require("../templates/emails/emailTemplates");
+        const mailHtml = submissionConfirmationTemplate({
+          name: req.user.name,
+          projectTitle,
+          eventTitle: event.title,
+          submittedAt: new Date().toUTCString(),
+          submissionId: submission._id.toString(),
+        });
+
+        sendMailHelper({
+          to: req.user.email,
+          subject: `[EventBuddy] Submission Confirmed: ${projectTitle} for ${event.title}`,
+          text: `Hello ${req.user.name},\n\nYour project "${projectTitle}" has been received for "${event.title}". AI screening is running.\n\nSubmission ID: ${submission._id}`,
+          html: mailHtml,
+        }).catch((e) => console.error("[Email Error]", e));
+      } catch (emErr) {
+        console.error("Failed to generate submission confirmation email:", emErr);
+      }
+
+      res.status(201).json({
+        success: true,
+        message: "Submission uploaded successfully! AI screening is now running in the background.",
+        submission,
+      });
+    } catch (err) {
+      if (err.code === 11000) {
+        return next(new AppError("You already have a submission for this event.", 400));
+      }
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/:id/override
+// @desc    Manual score and rubric override by organizer/judge with audit trail
+router.post(
+  "/:id/override",
+  protect,
+  authorize("organizer", "admin", "judge"),
+  async (req, res, next) => {
+    try {
+      const { finalScore, criterionScores, feedback, reason } = req.body;
+      const submission = await Submission.findById(req.params.id);
+      if (!submission) return next(new AppError("Submission not found.", 404));
+
+      const overrideRecord = {
+        judge: req.user._id,
+        judgeName: req.user.name,
+        criterionScores: criterionScores || [],
+        finalScore: finalScore !== undefined ? finalScore : submission.aiScore,
+        feedback: feedback || "",
+        reason: reason || "Manual evaluation adjustment",
+        overriddenAt: new Date(),
+      };
+
+      submission.judgeOverrides.push(overrideRecord);
+      if (finalScore !== undefined) {
+        submission.aiScore = finalScore;
+      }
+      if (feedback) {
+        submission.aiFeedback = feedback;
+      }
+
+      await submission.save();
+
+      res.status(200).json({
+        success: true,
+        message: "Judge evaluation override saved.",
+        submission,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/event/:eventId/advance-top
+// @desc    Advance top N ranked submissions to shortlist / next round
+router.post(
+  "/event/:eventId/advance-top",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const { eventId } = req.params;
+      const { topN, notifyEmail } = req.body;
+      const count = parseInt(topN, 10) || 10;
+
+      const event = await Event.findById(eventId);
+      if (!event) return next(new AppError("Event not found.", 404));
+
+      // Fetch top N submissions sorted by AI Score
+      const topSubmissions = await Submission.find({ event: eventId })
+        .populate("participant", "name email")
+        .sort({ aiScore: -1, createdAt: 1 })
+        .limit(count);
+
+      const topIds = topSubmissions.map((s) => s._id);
+
+      await Submission.updateMany(
+        { _id: { $in: topIds } },
+        { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+      );
+
+      // Optionally dispatch shortlist results emails
+      if (notifyEmail) {
+        try {
+          const { shortlistResultTemplate } = require("../templates/emails/emailTemplates");
+          const emailPromises = topSubmissions.map((sub, idx) => {
+            const mailHtml = shortlistResultTemplate({
+              name: sub.participant?.name || "Competitor",
+              projectTitle: sub.projectTitle,
+              eventTitle: event.title,
+              isShortlisted: true,
+              rank: idx + 1,
+              score: sub.aiScore || 85,
+              nextSteps: "Please check your event dashboard for round 2 instructions and submission deadlines.",
+            });
+
+            return sendMailHelper({
+              to: sub.participant?.email,
+              subject: `🎉 Congratulations! Shortlisted for ${event.title}`,
+              text: `Hello ${sub.participant?.name},\n\nYour project "${sub.projectTitle}" has been shortlisted (Rank #${idx + 1}) for ${event.title}!`,
+              html: mailHtml,
+            }).catch(console.error);
+          });
+
+          await Promise.all(emailPromises);
+        } catch (eErr) {
+          console.error("Failed to send shortlist emails:", eErr);
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        message: `Successfully advanced top ${topSubmissions.length} submissions to shortlist!`,
+        count: topSubmissions.length,
+        shortlisted: topSubmissions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/:id/screen
+// @desc    Run AI evaluation on a submission (Organizer only)
+router.post(
+  "/:id/screen",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const submission = await Submission.findById(req.params.id).populate("event");
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      // Ownership check
+      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
+      }
+
+      // Archive previous screening report in history list if exists
+      if (submission.aiAnalysis && submission.aiAnalysis.screenedAt) {
+        const historyItem = { ...submission.aiAnalysis };
+        delete historyItem.screeningHistory;
+        submission.aiAnalysis.screeningHistory.push(historyItem);
+      }
+
+      submission.status = "screening_pending";
+      await submission.save();
+
+      screeningQueue.enqueue(submission._id);
+
+      res.status(200).json({
+        success: true,
+        message: "AI screening queued and processing in the background.",
+        submission
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/:id/re-screen
+// @desc    Re-run AI evaluation on a submission (Organizer only)
+router.post(
+  "/:id/re-screen",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const submission = await Submission.findById(req.params.id).populate("event");
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      // Ownership check
+      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
+      }
+
+      // Archive previous screening report in history list
+      if (submission.aiAnalysis && submission.aiAnalysis.screenedAt) {
+        const historyItem = { ...submission.aiAnalysis };
+        delete historyItem.screeningHistory; // avoid circular nesting
+        submission.aiAnalysis.screeningHistory.push(historyItem);
+      }
+
+      // Reset fields and set to screening pending
+      submission.status = "screening_pending";
+      await submission.save();
+
+      // Enqueue for processing
+      screeningQueue.enqueue(submission._id);
+
+      res.status(200).json({
+        success: true,
+        message: "AI screening reset. Re-evaluation is processing in the background.",
+        submission
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/event/:eventId/ai-shortlist
+// @desc    Generate a shortlist of candidate finalists using natural language prompt (Organizer only)
+router.post(
+  "/event/:eventId/ai-shortlist",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      // Owner check
+      if (event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to generate shortlists for this event.", 403));
+      }
+
+      const { prompt, updateStatus } = req.body;
+      if (!prompt) {
+        return next(new AppError("Please provide a prompt guiding shortlist criteria.", 400));
+      }
+
+      const submissions = await Submission.find({ event: event._id });
+
+      const shortlistResult = await aiService.generateShortlistFromPrompt(submissions, prompt);
+
+      if (updateStatus) {
+        // Bulk update shortlist status: matched submissions shortlisted, unmatched rejected
+        const matchedIds = shortlistResult.shortlistedIds;
+        
+        await Submission.updateMany(
+          { event: event._id, _id: { $in: matchedIds } },
+          { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+        );
+
+        await Submission.updateMany(
+          { event: event._id, _id: { $nin: matchedIds } },
+          { $set: { shortlistStatus: "rejected", status: "rejected" } }
+        );
+      }
+
+      // Refetch matches to return fresh status values
+      const matchedSubmissions = await Submission.find({
+        event: event._id,
+        _id: { $in: shortlistResult.shortlistedIds }
+      }).populate("participant", "name email").populate("track", "name");
+
+      res.status(200).json({
+        success: true,
+        matchedCount: shortlistResult.totalCount,
+        rationale: shortlistResult.rationale,
+        shortlisted: matchedSubmissions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   POST /api/submissions/event/:eventId/batch-screen
+// @desc    Trigger AI screening for all submissions associated with the event (Organizer only)
+router.post(
+  "/event/:eventId/batch-screen",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      // Owner check
+      if (event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to manage submissions for this event.", 403));
+      }
+
+      // Find all submissions for this event
+      const submissions = await Submission.find({ event: event._id });
+      if (submissions.length === 0) {
+        return res.status(200).json({
+          success: true,
+          message: "No submissions found to screen.",
+          count: 0
+        });
+      }
+
+      const screeningQueue = require("../utils/screeningQueue");
+
+      // Mark all as screening_pending and enqueue
+      for (const sub of submissions) {
+        await screeningQueue.enqueue(sub._id);
+      }
+
+      res.status(200).json({
+        success: true,
+        message: `Successfully enqueued ${submissions.length} submissions for AI screening.`,
+        count: submissions.length
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/my-submissions
+// @desc    List all submissions by the logged-in participant (including as team member)
+router.get(
+  "/my-submissions",
+  protect,
+  authorize("participant"),
+  async (req, res, next) => {
+    try {
+      const submissions = await Submission.find({
+        $or: [
+          { participant: req.user._id },
+          { "teamMembers.email": req.user.email.toLowerCase() }
+        ]
+      })
+        .populate({
+          path: "event",
+          select: "title category status eventStart eventEnd",
+        })
+        .populate("track", "name")
+        .sort({ submittedAt: -1 });
+
+      res.status(200).json({
+        success: true,
+        submissions,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/event/:eventId
+// @desc    List all submissions for an event (Organizer only, owner check)
+router.get(
+  "/event/:eventId",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+      if (event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to view submissions for this event.", 403));
+      }
+
+      const page = parseInt(req.query.page, 10) || 1;
+      const limit = parseInt(req.query.limit, 10) || 20;
+      const skip = (page - 1) * limit;
+
+      const totalCount = await Submission.countDocuments({ event: req.params.eventId });
+      const submissions = await Submission.find({ event: req.params.eventId })
+        .populate("participant", "name email avatar")
+        .populate("track", "name")
+        .sort({ submittedAt: -1 })
+        .skip(skip)
+        .limit(limit);
+
+      res.status(200).json({
+        success: true,
+        submissions,
+        totalPages: Math.ceil(totalCount / limit),
+        currentPage: page,
+        totalCount
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   PUT /api/submissions/:id/status
+// @desc    Update submission status (Organizer only, event owner check)
+router.put(
+  "/:id/status",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const { status } = req.body;
+      const validStatuses = ["screening_pending", "screened", "submitted", "under_review", "shortlisted", "rejected", "winner"];
+      if (!status || !validStatuses.includes(status)) {
+        return next(new AppError(`Status must be one of: ${validStatuses.join(", ")}`, 400));
+      }
+
+      const submission = await Submission.findById(req.params.id).populate("event").populate("participant");
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to grade this submission.", 403));
+      }
+
+      submission.status = status;
+      // Mirror to shortlistStatus if applicable
+      if (status === "shortlisted") submission.shortlistStatus = "shortlisted";
+      if (status === "rejected") submission.shortlistStatus = "rejected";
+
+      await submission.save();
+
+      if (submission.participant && submission.participant.email) {
+        sendMailHelper({
+          to: submission.participant.email,
+          subject: `New Status Update for ${submission.projectTitle}`,
+          text: `Your submission status for ${submission.projectTitle} has been updated to: ${status}.`
+        }).catch(console.error);
+      }
+
+      res.status(200).json({
+        success: true,
+        message: `Submission status updated to '${status}'.`,
+        submission,
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   DELETE /api/submissions/:id
+// @desc    Delete own submission (Participant only)
+router.delete(
+  "/:id",
+  protect,
+  authorize("participant"),
+  async (req, res, next) => {
+    try {
+      const submission = await Submission.findById(req.params.id);
+      if (!submission) {
+        return next(new AppError("Submission not found.", 404));
+      }
+
+      if (submission.participant.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to delete this submission.", 403));
+      }
+
+      // Delete file from storage
+      await storageService.delete(submission.fileUrl);
+
+      await Submission.findByIdAndDelete(req.params.id);
+
+      res.status(200).json({
+        success: true,
+        message: "Submission and associated file deleted successfully.",
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/event/:eventId/export/csv
+// @desc    Export event submissions to CSV (Organizer only)
+router.get(
+  "/event/:eventId/export/csv",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to export data.", 403));
+      }
+
+      const submissions = await Submission.find({ event: req.params.eventId })
+        .populate("participant", "name email")
+        .populate("track", "name");
+
+      let csvContent = "Project Title,Team Name,Lead Name,Lead Email,Track,Overall Score,Domain,Shortlist Status,Date Submitted\n";
+      
+      submissions.forEach(sub => {
+        const title = `"${(sub.projectTitle || "").replace(/"/g, '""')}"`;
+        const team = `"${(sub.teamName || "").replace(/"/g, '""')}"`;
+        const leadName = `"${(sub.participant?.name || "").replace(/"/g, '""')}"`;
+        const leadEmail = `"${(sub.participant?.email || "").replace(/"/g, '""')}"`;
+        const track = `"${(sub.track?.name || "General").replace(/"/g, '""')}"`;
+        const score = sub.aiScore !== null ? sub.aiScore : "N/A";
+        const domain = `"${(sub.aiAnalysis?.domain || "N/A").replace(/"/g, '""')}"`;
+        const shortlist = sub.shortlistStatus;
+        const date = sub.submittedAt.toISOString();
+
+        csvContent += `${title},${team},${leadName},${leadEmail},${track},${score},${domain},${shortlist},${date}\n`;
+      });
+
+      res.setHeader("Content-Type", "text/csv");
+      res.setHeader("Content-Disposition", `attachment; filename=submissions-${req.params.eventId}.csv`);
+      res.status(200).send(csvContent);
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/event/:eventId/export/xlsx
+// @desc    Export event submissions to Excel (Organizer only)
+router.get(
+  "/event/:eventId/export/xlsx",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to export data.", 403));
+      }
+
+      if (!ExcelJS) {
+        ExcelJS = require("exceljs");
+      }
+
+      const submissions = await Submission.find({ event: req.params.eventId })
+        .populate("participant", "name email")
+        .populate("track", "name");
+
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("Submissions Report");
+
+      sheet.columns = [
+        { header: "Project Title", key: "title", width: 30 },
+        { header: "Team Name", key: "teamName", width: 20 },
+        { header: "Lead Name", key: "leadName", width: 20 },
+        { header: "Lead Email", key: "leadEmail", width: 25 },
+        { header: "Track", key: "track", width: 15 },
+        { header: "Overall AI Score", key: "aiScore", width: 15 },
+        { header: "Technical Score (1-10)", key: "tech", width: 20 },
+        { header: "Design Score (1-10)", key: "design", width: 20 },
+        { header: "Viability Score (1-10)", key: "viability", width: 20 },
+        { header: "AI Domain Classification", key: "domain", width: 20 },
+        { header: "Shortlist Status", key: "shortlistStatus", width: 15 },
+        { header: "Submission Date", key: "submittedAt", width: 25 }
+      ];
+
+      submissions.forEach(sub => {
+        sheet.addRow({
+          title: sub.projectTitle,
+          teamName: sub.teamName || "Solo",
+          leadName: sub.participant?.name || "N/A",
+          leadEmail: sub.participant?.email || "N/A",
+          track: sub.track?.name || "General",
+          aiScore: sub.aiScore !== null ? sub.aiScore : "N/A",
+          tech: sub.aiAnalysis?.technicalScore || "N/A",
+          design: sub.aiAnalysis?.designScore || "N/A",
+          viability: sub.aiAnalysis?.viabilityScore || "N/A",
+          domain: sub.aiAnalysis?.domain || "N/A",
+          shortlistStatus: sub.shortlistStatus,
+          submittedAt: sub.submittedAt.toISOString()
+        });
+      });
+
+      res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+      res.setHeader("Content-Disposition", `attachment; filename=submissions-${req.params.eventId}.xlsx`);
+      
+      await workbook.xlsx.write(res);
+      res.end();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/event/:eventId/export/pdf
+// @desc    Export shortlisted submissions report as PDF (Organizer only)
+router.get(
+  "/event/:eventId/export/pdf",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+        return next(new AppError("Not authorized to export data.", 403));
+      }
+
+      if (!PDFDocument) {
+        PDFDocument = require("pdfkit");
+      }
+
+      const submissions = await Submission.find({ event: req.params.eventId, shortlistStatus: "shortlisted" })
+        .populate("participant", "name email")
+        .populate("track", "name");
+
+      const doc = new PDFDocument({ margin: 50 });
+      
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", `attachment; filename=shortlist-${req.params.eventId}.pdf`);
+      
+      doc.pipe(res);
+
+      // Title Page / Header
+      doc.fillColor("#1e1b4b").fontSize(24).text("EventBuddy OS - Hackathon Finalists", { align: "center" });
+      doc.fontSize(10).fillColor("#64748b").text(`Event: ${event.title}`, { align: "center" });
+      doc.text(`Generated on: ${new Date().toLocaleDateString()}`, { align: "center" });
+      doc.moveDown(2);
+
+      doc.fillColor("#0f172a").fontSize(14).text(`Shortlisted Finalists (${submissions.length} total)`, { underline: true });
+      doc.moveDown();
+
+      if (submissions.length === 0) {
+        doc.fontSize(12).fillColor("#ef4444").text("No submissions have been added to the shortlist yet.");
+      } else {
+        submissions.forEach((sub, index) => {
+          doc.fontSize(12).fillColor("#8b5cf6").text(`${index + 1}. ${sub.projectTitle}`);
+          doc.fontSize(10).fillColor("#0f172a").text(`   Team: ${sub.teamName || "Solo"} | Track: ${sub.track?.name || "General"}`);
+          doc.text(`   Lead Participant: ${sub.participant?.name || "N/A"} (${sub.participant?.email || "N/A"})`);
+          doc.text(`   AI Assessment Score: ${sub.aiScore !== null ? sub.aiScore : "N/A"}/100`);
+          if (sub.aiAnalysis?.domain) {
+            doc.text(`   Domain: ${sub.aiAnalysis.domain}`);
+          }
+          if (sub.aiAnalysis?.summary) {
+            doc.fillColor("#475569").text(`   Summary: "${sub.aiAnalysis.summary}"`);
+          }
+          doc.moveDown();
+        });
+      }
+
+      doc.end();
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/submissions/event/:eventId/analytics
+// @desc    Get aggregated analytics data for an event's submissions
+router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin"), async (req, res, next) => {
+  try {
+    const event = await Event.findById(req.params.eventId);
+    if (!event) return next(new AppError("Event not found.", 404));
+    if (event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("Not authorized.", 403));
+    }
+    
+    const all = await Submission.find({ event: req.params.eventId });
+    
+    // Daily submission trend (last 14 days)
+    const now = new Date();
+    const dailyMap = {};
+    for (let i = 13; i >= 0; i--) {
+      const d = new Date(now); d.setDate(d.getDate() - i);
+      const key = d.toISOString().split('T')[0];
+      dailyMap[key] = 0;
+    }
+    all.forEach(s => {
+      const key = new Date(s.createdAt).toISOString().split('T')[0];
+      if (dailyMap[key] !== undefined) dailyMap[key]++;
+    });
+    const dailyTrend = Object.entries(dailyMap).map(([date, count]) => ({ date, count }));
+    
+    // Status breakdown
+    const statusBreakdown = {};
+    all.forEach(s => { statusBreakdown[s.status] = (statusBreakdown[s.status] || 0) + 1; });
+    
+    // Score distribution buckets
+    const scored = all.filter(s => s.aiScore !== null);
+    const scoreBuckets = { '0-20': 0, '21-40': 0, '41-60': 0, '61-80': 0, '81-100': 0 };
+    scored.forEach(s => {
+      if (s.aiScore <= 20) scoreBuckets['0-20']++;
+      else if (s.aiScore <= 40) scoreBuckets['21-40']++;
+      else if (s.aiScore <= 60) scoreBuckets['41-60']++;
+      else if (s.aiScore <= 80) scoreBuckets['61-80']++;
+      else scoreBuckets['81-100']++;
+    });
+    
+    res.status(200).json({
+      success: true,
+      analytics: {
+        total: all.length,
+        screened: all.filter(s => s.aiScore !== null).length,
+        shortlisted: all.filter(s => s.shortlistStatus === 'shortlisted').length,
+        avgScore: scored.length ? Math.round(scored.reduce((s, sub) => s + sub.aiScore, 0) / scored.length) : 0,
+        dailyTrend,
+        statusBreakdown,
+        scoreBuckets
+      }
+    });
+  } catch (err) { next(err); }
+});
+
+module.exports = router;

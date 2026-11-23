@@ -1,0 +1,164 @@
+const mongoose = require("mongoose");
+
+const eventSchema = new mongoose.Schema(
+  {
+    organizer: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "User",
+      required: [true, "Organizer ID is required"],
+    },
+    title: {
+      type: String,
+      required: [true, "Event title is required"],
+      trim: true,
+    },
+    description: {
+      type: String,
+      required: [true, "Event description is required"],
+      trim: true,
+    },
+    category: {
+      type: String,
+      enum: ["hackathon", "seminar", "conference", "workshop", "competition", "other"],
+      default: "other",
+    },
+    eventType: {
+      type: String,
+      enum: ["virtual", "physical", "hybrid"],
+      default: "physical",
+    },
+    location: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    virtualLink: {
+      type: String,
+      trim: true,
+      default: "",
+    },
+    bannerUrl: {
+      type: String,
+      default: "",
+    },
+    registrationStart: {
+      type: Date,
+      default: null,
+    },
+    registrationEnd: {
+      type: Date,
+      default: null,
+    },
+    eventStart: {
+      type: Date,
+      required: [true, "Event start date is required"],
+    },
+    eventEnd: {
+      type: Date,
+      required: [true, "Event end date is required"],
+    },
+    submissionDeadline: {
+      type: Date,
+      default: null,
+    },
+    maxParticipants: {
+      type: Number,
+      default: null,
+    },
+    status: {
+      type: String,
+      enum: ["draft", "published", "ongoing", "completed", "cancelled"],
+      default: "draft",
+    },
+    visibility: {
+      type: String,
+      enum: ["public", "private"],
+      default: "public",
+    },
+    allowSolo: {
+      type: Boolean,
+      default: true,
+    },
+    allowTeam: {
+      type: Boolean,
+      default: true,
+    },
+    minTeamSize: {
+      type: Number,
+      default: 2,
+    },
+    maxTeamSize: {
+      type: Number,
+      default: 4,
+    },
+    trackCount: {
+      type: Number,
+      default: 0,
+    },
+    // D2: Custom evaluation rubric per event
+    evaluationCriteria: [
+      {
+        name: { type: String, trim: true },
+        description: { type: String, trim: true, default: "" },
+        weight: { type: Number, min: 0, max: 100, default: 25 },
+      }
+    ],
+    // D8: Judge panel — invited judges for manual review
+    judges: [
+      {
+        user: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        email: { type: String, trim: true, lowercase: true },
+        name: { type: String, trim: true },
+        invitedAt: { type: Date, default: Date.now },
+      }
+    ],
+    locationGeo: {
+      type: {
+        type: String,
+        enum: ["Point"],
+        default: "Point",
+      },
+      coordinates: {
+        type: [Number], // [lng, lat]
+        default: [0, 0],
+      },
+    },
+  },
+  {
+    timestamps: true,
+  }
+);
+
+eventSchema.index({ locationGeo: "2dsphere" });
+
+// Helper validation: Ensure dates are logically ordered before saving
+eventSchema.pre("validate", function (next) {
+  if (this.eventStart && this.eventEnd && this.eventStart >= this.eventEnd) {
+    this.invalidate("eventEnd", "Event end date must occur after the start date.");
+  }
+  
+  if (this.registrationStart && this.registrationEnd && this.registrationStart >= this.registrationEnd) {
+    this.invalidate("registrationEnd", "Registration end date must occur after the registration start date.");
+  }
+
+  if (this.registrationEnd && this.eventStart && this.registrationEnd > this.eventStart) {
+    this.invalidate("registrationEnd", "Registration must conclude before the event start date.");
+  }
+
+  if (this.submissionDeadline && this.eventEnd && this.submissionDeadline > this.eventEnd) {
+    this.invalidate("submissionDeadline", "Submission deadline must conclude before the event end date.");
+  }
+
+  if (!this.allowSolo && !this.allowTeam) {
+    this.invalidate("allowSolo", "You must allow either Solo or Team participation.");
+    this.invalidate("allowTeam", "You must allow either Solo or Team participation.");
+  }
+
+  if (this.allowTeam && this.minTeamSize && this.maxTeamSize && this.minTeamSize > this.maxTeamSize) {
+    this.invalidate("maxTeamSize", "Maximum team size cannot be smaller than minimum team size.");
+  }
+
+  next();
+});
+
+module.exports = mongoose.model("Event", eventSchema);

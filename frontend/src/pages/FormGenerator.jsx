@@ -1,0 +1,638 @@
+import React, { useState, useEffect } from "react";
+import { useParams, Link } from "react-router-dom";
+import api from "../services/api";
+import { toast } from "react-hot-toast";
+import {
+  Sparkles, Plus, Trash2, Globe, FileSpreadsheet, Eye, Save, X, ArrowLeft,
+  Settings, CheckCircle, ChevronDown, ChevronRight, Clipboard, HelpCircle
+} from "lucide-react";
+
+const FormGenerator = () => {
+  const { id } = useParams();
+
+  // States
+  const [forms, setForms] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [generating, setGenerating] = useState(false);
+  const [saving, setSaving] = useState(false);
+  
+  // AI Form Generation inputs
+  const [formType, setFormType] = useState("registration");
+  const [targetAudience, setTargetAudience] = useState("participants");
+  const [prompt, setPrompt] = useState("");
+
+  // Current Form Builder State
+  const [formTitle, setFormTitle] = useState("");
+  const [formDesc, setFormDesc] = useState("");
+  const [fields, setFields] = useState([]);
+  const [isPublished, setIsPublished] = useState(true);
+
+  // Selected Form Responses Table
+  const [activeFormResponses, setActiveFormResponses] = useState(null);
+  const [responsesLoading, setResponsesLoading] = useState(false);
+  const [copiedId, setCopiedId] = useState(null);
+  const [expandedResponseId, setExpandedResponseId] = useState(null);
+
+  const fetchForms = async () => {
+    try {
+      setLoading(true);
+      const res = await api.get(`/forms/event/${id}`);
+      if (res.data && res.data.success) {
+        setForms(res.data.forms);
+      }
+    } catch (err) {
+      toast.error("Failed to load forms.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchForms();
+  }, [id]);
+
+  const handleGenerateForm = async (e) => {
+    e.preventDefault();
+    if (!prompt.trim()) return;
+
+    try {
+      setGenerating(true);
+      const res = await api.post(`/forms/event/${id}/generate`, {
+        formType,
+        targetAudience,
+        prompt: prompt.trim()
+      });
+
+      if (res.data && res.data.success) {
+        const struct = res.data.formStructure;
+        setFormTitle(struct.title || "AI Generated Form");
+        setFormDesc(struct.description || "AI Generated Description");
+        setFields(struct.fields || []);
+        toast.success("AI generated form blueprint! Review and refine below.");
+      }
+    } catch (err) {
+      toast.error("AI form generation failed.");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const handleAddField = () => {
+    const newField = {
+      label: "New Field",
+      type: "text",
+      options: [],
+      required: false,
+      placeholder: ""
+    };
+    setFields([...fields, newField]);
+  };
+
+  const handleRemoveField = (idx) => {
+    setFields(fields.filter((_, i) => i !== idx));
+  };
+
+  const handleFieldChange = (idx, key, value) => {
+    const updated = [...fields];
+    updated[idx][key] = value;
+    setFields(updated);
+  };
+
+  const handleAddOption = (fieldIdx, optVal) => {
+    if (!optVal.trim()) return;
+    const updated = [...fields];
+    updated[fieldIdx].options.push(optVal.trim());
+    setFields(updated);
+  };
+
+  const handleRemoveOption = (fieldIdx, optIdx) => {
+    const updated = [...fields];
+    updated[fieldIdx].options = updated[fieldIdx].options.filter((_, i) => i !== optIdx);
+    setFields(updated);
+  };
+
+  const handleSaveForm = async () => {
+    if (!formTitle.trim()) {
+      toast.error("Form title is required.");
+      return;
+    }
+    if (fields.length === 0) {
+      toast.error("Form must have at least one field.");
+      return;
+    }
+
+    try {
+      setSaving(true);
+      const res = await api.post(`/forms/event/${id}`, {
+        title: formTitle.trim(),
+        description: formDesc.trim(),
+        formType,
+        targetAudience,
+        fields,
+        isPublished
+      });
+
+      if (res.data && res.data.success) {
+        toast.success("Form published and open for submissions!");
+        // Reset builder state
+        setFormTitle("");
+        setFormDesc("");
+        setFields([]);
+        fetchForms();
+      }
+    } catch (err) {
+      toast.error("Failed to save and publish form.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleFetchResponses = async (form) => {
+    if (activeFormResponses && activeFormResponses.formId === form._id) {
+      setActiveFormResponses(null);
+      return;
+    }
+
+    try {
+      setResponsesLoading(true);
+      const res = await api.get(`/forms/${form._id}/responses`);
+      if (res.data && res.data.success) {
+        setActiveFormResponses({
+          formId: form._id,
+          title: form.title,
+          fields: form.fields.map(f => f.label),
+          list: res.data.responses
+        });
+      }
+    } catch (err) {
+      toast.error("Failed to load form responses.");
+    } finally {
+      setResponsesLoading(false);
+    }
+  };
+
+  const handleCopyLink = (formId) => {
+    const link = `${window.location.origin}/forms/${formId}`;
+    navigator.clipboard.writeText(link);
+    setCopiedId(formId);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-white relative overflow-hidden py-12 px-4">
+      {/* Glow Orbs */}
+      <div className="absolute top-1/4 left-1/4 -translate-x-1/2 -translate-y-1/2 w-96 h-96 bg-violet-600/5 rounded-full blur-[120px] pointer-events-none" />
+
+      <div className="max-w-7xl mx-auto space-y-8 relative z-10">
+        
+        {/* Back Link */}
+        <Link
+          to={`/organizer`}
+          className="flex items-center gap-1.5 text-slate-400 hover:text-white text-sm font-semibold transition-colors"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          <span>Back to Organizer Workspace</span>
+        </Link>
+
+        {/* Title */}
+        <div>
+          <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
+            <Sparkles className="h-4 w-4" />
+            <span>AI FORM AUTOMATION ENGINE</span>
+          </div>
+          <h1 className="text-3xl font-extrabold tracking-tight mt-1">AI Form Builder & Responses</h1>
+        </div>
+
+        {/* Two Column Layout: Left Generator inputs, Right Form Live Builder */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+          
+          {/* Col 1: AI Prompt Generator Form (span 5) */}
+          <div className="lg:col-span-5 space-y-6">
+            <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-5">
+              <div className="flex items-center gap-2 border-b border-white/5 pb-3">
+                <Sparkles className="h-5 w-5 text-emerald-400" />
+                <h3 className="font-bold text-sm">AI Form Generator Inputs</h3>
+              </div>
+
+              <form onSubmit={handleGenerateForm} className="space-y-4">
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Form Category</label>
+                    <select
+                      value={formType}
+                      onChange={(e) => setFormType(e.target.value)}
+                      className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    >
+                      <option value="registration">Registration Form</option>
+                      <option value="mentor">Mentor Registration</option>
+                      <option value="feedback">Feedback Collection</option>
+                      <option value="custom">Custom Form</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Target Audience</label>
+                    <select
+                      value={targetAudience}
+                      onChange={(e) => setTargetAudience(e.target.value)}
+                      className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    >
+                      <option value="participants">Participants</option>
+                      <option value="mentors">Mentors</option>
+                      <option value="judges">Judges</option>
+                      <option value="public">General Public</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Key Information Needed *</label>
+                  <textarea
+                    rows={4}
+                    required
+                    value={prompt}
+                    onChange={(e) => setPrompt(e.target.value)}
+                    placeholder="e.g. Ask for hacker name, email, GitHub profile URL, experience level (Beginner/Intermediate/Expert), T-Shirt size, and food dietary requirements."
+                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-xs text-white placeholder-slate-600 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={generating}
+                  className="w-full py-3 bg-gradient-to-r from-violet-600 to-emerald-500 hover:opacity-95 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-1.5 shadow-md shadow-violet-600/10"
+                >
+                  {generating ? (
+                    <>
+                      <Sparkles className="h-4 w-4 animate-spin" />
+                      <span>Generating form blueprint...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4" />
+                      <span>Generate Form with AI</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {/* Col 2: Live Builder Preview (span 7) */}
+          <div className="lg:col-span-7 space-y-6">
+            <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-6">
+              <div className="flex justify-between items-center border-b border-white/5 pb-3">
+                <div className="flex items-center gap-2">
+                  <Settings className="h-5 w-5 text-violet-400" />
+                  <h3 className="font-bold text-sm">Interactive Live Form Builder</h3>
+                </div>
+                {fields.length > 0 && (
+                  <button
+                    onClick={handleAddField}
+                    className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-bold uppercase flex items-center gap-1 transition-colors"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Field
+                  </button>
+                )}
+              </div>
+
+              {fields.length === 0 ? (
+                <div className="text-center py-20 border border-dashed border-white/10 rounded-2xl">
+                  <HelpCircle className="h-10 w-10 text-slate-600 mx-auto mb-3" />
+                  <p className="text-xs text-slate-400">Use the AI form inputs panel on the left to generate fields, or start from scratch.</p>
+                  <button
+                    onClick={() => {
+                      setFormTitle("Custom Feedback Form");
+                      setFormDesc("Please provide your comments about the hackathon workspace.");
+                      setFields([{ label: "Your Full Name", type: "text", required: true, placeholder: "e.g. John Doe" }]);
+                    }}
+                    className="mt-4 px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-white/10 rounded-xl text-xs font-bold uppercase transition-colors"
+                  >
+                    Build Form Manually
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  {/* Form Title & Desc Inputs */}
+                  <div className="grid grid-cols-1 gap-4 bg-slate-950/40 p-4 border border-white/5 rounded-xl">
+                    <div className="space-y-1.5">
+                      <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Form Title</label>
+                      <input
+                        type="text"
+                        value={formTitle}
+                        onChange={(e) => setFormTitle(e.target.value)}
+                        className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Form Description</label>
+                      <textarea
+                        rows={2}
+                        value={formDesc}
+                        onChange={(e) => setFormDesc(e.target.value)}
+                        className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Fields list */}
+                  <div className="space-y-4 max-h-[350px] overflow-y-auto pr-1">
+                    {fields.map((field, fieldIdx) => (
+                      <div key={fieldIdx} className="bg-slate-950/40 border border-white/5 rounded-xl p-4 space-y-3 relative group">
+                        {/* Remove Field */}
+                        <button
+                          onClick={() => handleRemoveField(fieldIdx)}
+                          className="absolute top-4 right-4 text-red-400 hover:text-red-300 opacity-50 group-hover:opacity-100 transition-opacity"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="space-y-1.5">
+                            <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Field Label</label>
+                            <input
+                              type="text"
+                              value={field.label}
+                              onChange={(e) => handleFieldChange(fieldIdx, "label", e.target.value)}
+                              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Field Type</label>
+                            <select
+                              value={field.type}
+                              onChange={(e) => handleFieldChange(fieldIdx, "type", e.target.value)}
+                              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-white focus:outline-none"
+                            >
+                              <option value="text">Text Input</option>
+                              <option value="email">Email Input</option>
+                              <option value="dropdown">Dropdown Options</option>
+                              <option value="checkbox">Checkbox (Multiple)</option>
+                              <option value="radio">Radio Buttons (Single)</option>
+                              <option value="textarea">Long Textarea</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Options Input for Selects/Radios/Checkboxes */}
+                        {["dropdown", "checkbox", "radio"].includes(field.type) && (
+                          <div className="border-t border-white/5 pt-3 space-y-2">
+                            <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500 block">Configure Options</label>
+                            <div className="flex gap-1.5">
+                              <input
+                                type="text"
+                                id={`new-opt-${fieldIdx}`}
+                                placeholder="Add Option..."
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    handleAddOption(fieldIdx, e.target.value);
+                                    e.target.value = "";
+                                  }
+                                }}
+                                className="flex-1 bg-slate-950 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const el = document.getElementById(`new-opt-${fieldIdx}`);
+                                  handleAddOption(fieldIdx, el.value);
+                                  el.value = "";
+                                }}
+                                className="px-2.5 py-1.5 bg-slate-900 border border-white/10 rounded-lg text-xs font-semibold"
+                              >
+                                Add
+                              </button>
+                            </div>
+
+                            {/* Options List */}
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {field.options.map((opt, optIdx) => (
+                                <span key={optIdx} className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[10px] text-slate-300">
+                                  <span>{opt}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveOption(fieldIdx, optIdx)}
+                                    className="text-slate-500 hover:text-red-400"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-2 gap-3 border-t border-white/5 pt-3">
+                          <div className="space-y-1.5">
+                            <label className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Placeholder</label>
+                            <input
+                              type="text"
+                              value={field.placeholder || ""}
+                              onChange={(e) => handleFieldChange(fieldIdx, "placeholder", e.target.value)}
+                              placeholder="Helper hint text..."
+                              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-1.5 text-xs text-white focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-2 mt-4">
+                            <input
+                              type="checkbox"
+                              checked={field.required}
+                              onChange={(e) => handleFieldChange(fieldIdx, "required", e.target.checked)}
+                              id={`req-check-${fieldIdx}`}
+                              className="rounded border-white/10 bg-slate-950 text-emerald-500 focus:ring-0 cursor-pointer"
+                            />
+                            <label htmlFor={`req-check-${fieldIdx}`} className="text-xs text-slate-400 cursor-pointer">
+                              Mark Required
+                            </label>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Builder Save actions */}
+                  <div className="flex justify-between items-center border-t border-white/5 pt-4">
+                    <label className="flex items-center gap-2 cursor-pointer text-xs text-slate-400">
+                      <input
+                        type="checkbox"
+                        checked={isPublished}
+                        onChange={(e) => setIsPublished(e.target.checked)}
+                        className="rounded border-white/10 bg-slate-950 text-emerald-500 focus:ring-0 cursor-pointer"
+                      />
+                      <span>Publish Instantly (Make Public)</span>
+                    </label>
+
+                    <button
+                      onClick={handleSaveForm}
+                      disabled={saving}
+                      className="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center gap-1.5"
+                    >
+                      <Save className="h-4 w-4" />
+                      <span>{saving ? "Saving..." : "Save and Publish"}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Existing Forms Table */}
+        <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-4">
+          <h3 className="font-bold text-slate-200 text-sm">Deployments Inventory ({forms.length})</h3>
+
+          {forms.length === 0 ? (
+            <p className="text-xs text-slate-500 italic py-4 text-center">No AI-generated forms have been published yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400 font-bold">
+                    <th className="pb-3">Form Title</th>
+                    <th className="pb-3">Category</th>
+                    <th className="pb-3">Target</th>
+                    <th className="pb-3">Fields Count</th>
+                    <th className="pb-3">Visibility</th>
+                    <th className="pb-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {forms.map((f) => (
+                    <tr key={f._id} className="hover:bg-white/[0.02]">
+                      <td className="py-3.5 font-bold text-slate-200">{f.title}</td>
+                      <td className="py-3.5 capitalize text-slate-400">{f.formType}</td>
+                      <td className="py-3.5 capitalize text-slate-400">{f.targetAudience}</td>
+                      <td className="py-3.5 font-mono">{f.fields?.length || 0} fields</td>
+                      <td className="py-3.5">
+                        <span className={`px-2 py-0.5 rounded-full font-bold text-[9px] uppercase tracking-wider ${
+                          f.isPublished
+                            ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                            : "bg-slate-500/10 text-slate-400 border border-slate-500/20"
+                        }`}>
+                          {f.isPublished ? "Published" : "Draft"}
+                        </span>
+                      </td>
+                      <td className="py-3.5 text-right space-x-2">
+                        <button
+                          onClick={() => handleCopyLink(f._id)}
+                          className="p-1 bg-white/5 hover:bg-white/10 rounded border border-white/10"
+                          title="Copy Shareable Link"
+                        >
+                          {copiedId === f._id ? <CheckCircle className="h-3.5 w-3.5 text-emerald-400" /> : <Clipboard className="h-3.5 w-3.5" />}
+                        </button>
+                        <a
+                          href={`/forms/${f._id}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-block p-1 bg-white/5 hover:bg-white/10 rounded border border-white/10 text-slate-300 hover:text-white"
+                          title="View Public Link"
+                        >
+                          <Globe className="h-3.5 w-3.5" />
+                        </a>
+                        <button
+                          onClick={() => handleFetchResponses(f)}
+                          className={`px-2 py-1 rounded border text-[10px] font-bold uppercase transition-all ${
+                            activeFormResponses && activeFormResponses.formId === f._id
+                              ? "bg-violet-600 border-violet-500 text-white"
+                              : "bg-white/5 border-white/10 hover:bg-white/10 text-slate-300 hover:text-white"
+                          }`}
+                        >
+                          Responses
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        {/* Selected Form Responses Nested Section */}
+        {activeFormResponses && (
+          <div className="glass-card p-6 border border-white/5 bg-slate-900/40 space-y-4 animate-in slide-in-from-bottom duration-200">
+            <div className="flex justify-between items-center border-b border-white/5 pb-3">
+              <div>
+                <h4 className="font-bold text-slate-200 text-sm">Response Entries: {activeFormResponses.title}</h4>
+                <p className="text-[10px] text-slate-500 mt-0.5">Found {activeFormResponses.list?.length || 0} total reply submission(s).</p>
+              </div>
+
+              {activeFormResponses.list?.length > 0 && (
+                <a
+                  href={`/api/forms/${activeFormResponses.formId}/export`}
+                  className="px-3.5 py-1.5 bg-slate-900 border border-white/15 rounded-xl text-[10px] font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+                >
+                  <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
+                  <span>Download Responses CSV</span>
+                </a>
+              )}
+            </div>
+
+            {activeFormResponses.list?.length === 0 ? (
+              <p className="text-xs text-slate-500 italic py-4 text-center">No replies submitted to this form deployment yet.</p>
+            ) : (
+              <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-white/10 text-slate-400 font-bold">
+                      <th className="pb-3">#</th>
+                      <th className="pb-3">Respondent Email</th>
+                      <th className="pb-3">Submitted At</th>
+                      <th className="pb-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5 font-mono text-[11px]">
+                    {activeFormResponses.list.map((resp, index) => {
+                      const emailKey = Object.keys(resp.answers).find(k => k.toLowerCase().includes("email"));
+                      const email = emailKey ? resp.answers[emailKey] : "N/A";
+                      const isExpanded = expandedResponseId === resp._id;
+                      
+                      return (
+                        <React.Fragment key={resp._id}>
+                          <tr className="hover:bg-white/[0.01]">
+                            <td className="py-2.5 text-slate-300">{index + 1}</td>
+                            <td className="py-2.5 text-slate-300">{email}</td>
+                            <td className="py-2.5 text-slate-500">{new Date(resp.submittedAt).toLocaleString()}</td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                onClick={() => setExpandedResponseId(isExpanded ? null : resp._id)}
+                                className="px-2 py-1 bg-white/5 hover:bg-white/10 rounded border border-white/10 text-[10px] font-bold uppercase transition-colors"
+                              >
+                                View
+                              </button>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-white/[0.02]">
+                              <td colSpan="4" className="p-4">
+                                <div className="grid grid-cols-2 gap-4">
+                                  {Object.entries(resp.answers).map(([key, value], idx) => (
+                                    <div key={idx} className="space-y-1">
+                                      <div className="text-[10px] text-slate-500 uppercase tracking-wider font-bold">{key}</div>
+                                      <div className="text-xs text-slate-200">
+                                        {Array.isArray(value) ? value.join(", ") : String(value || "-")}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+export default FormGenerator;
