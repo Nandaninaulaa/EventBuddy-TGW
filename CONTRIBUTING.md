@@ -1,0 +1,169 @@
+# Contributing to EventBuddy
+
+Welcome, and thank you for your interest in contributing to **EventBuddy**! Whether you are an open-source newcomer, a participant in **Winter of Code Social (WOCS)**, or an experienced full-stack engineer, your contributions are appreciated.
+
+This document outlines the contribution workflow, standards, and expectations for the repository.
+
+---
+
+## 1. Code of Conduct
+
+All contributors and community participants are expected to adhere to our [Code of Conduct](CODE_OF_CONDUCT.md). Please treat fellow contributors with respect and kindness.
+
+---
+
+## 2. Contribution Areas
+
+We welcome contributions across several core areas:
+- **Bug Fixes**: Resolving reproducible bugs in backend routes, socket handlers, or frontend pages.
+- **Automated Testing**: Writing unit and integration tests for untested endpoints and UI components.
+- **Documentation**: Improving setup tutorials, API docs, architecture diagrams, and inline code comments.
+- **Security & Hardening**: Strengthening validation, error sanitization, authorization checks, and rate limits.
+- **Accessibility & UX**: Improving accessibility (a11y), responsive design, and user feedback in the frontend.
+
+---
+
+## 3. Before Starting Work
+
+To ensure smooth collaboration and prevent duplicate effort:
+
+1. **Check Existing Issues**: Search the GitHub Issues and Pull Requests to verify that the issue or feature is not already being addressed.
+2. **Request Issue Assignment**:
+   - For **WOCS participants** and general contributors, ask to be assigned to an existing issue before starting work.
+   - Do not begin working on unassigned tasks without maintainer confirmation, as maintainers may have ongoing work or design reservations.
+3. **Propose Substantial Changes First**:
+   - If you plan to introduce a new architectural pattern, dependency, or major workflow change, open an issue or discussion first to align with maintainers.
+
+---
+
+## 4. Development Environment & Prerequisites
+
+Ensure you have the following installed:
+- **Node.js**: `v22.x` or `v24.x` (Active LTS release lines recommended)
+- **npm**: `v10.x` or later
+- **MongoDB**: Local MongoDB community server (`mongodb://127.0.0.1:27017`) or free MongoDB Atlas cluster
+- **Git**: Installed and configured
+
+---
+
+## 5. Local Setup Step-by-Step
+
+### 1. Fork & Clone
+```bash
+git clone https://github.com/<your-username>/EventBuddy-TGW.git
+cd EventBuddy-TGW
+git remote add upstream https://github.com/TGW-Innovators/EventBuddy-TGW.git
+```
+
+### 2. Configure Environment Files
+```bash
+# Backend configuration
+cd backend
+cp .env.example .env
+
+# Frontend configuration
+cd ../frontend
+cp .env.example .env
+cd ..
+```
+*Review [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for variable explanations. Default values support local development.*
+
+### 3. Install Dependencies
+```bash
+# Backend clean install
+cd backend
+npm ci
+
+# Frontend clean install
+cd ../frontend
+npm ci
+cd ..
+```
+
+### 4. Run the Development Servers
+Open two terminal windows:
+
+- **Terminal 1 (Backend)**:
+  ```bash
+  cd backend
+  npm run dev
+  ```
+- **Terminal 2 (Frontend)**:
+  ```bash
+  cd frontend
+  npm run dev
+  ```
+
+---
+
+## 6. Branching & Git Conventions
+
+- **Never commit directly to `main`**.
+- Create a focused branch off `main` using descriptive prefixes:
+  - `feature/<short-description>` (e.g., `feature/team-invite-qr`)
+  - `fix/<short-description>` (e.g., `fix/auth-dual-otp-expiry`)
+  - `docs/<short-description>` (e.g., `docs/api-endpoints-guide`)
+  - `test/<short-description>` (e.g., `test/registration-routes`)
+- Keep commits small, atomic, and well-described.
+
+---
+
+## 7. Coding Standards & Best Practices
+
+1. **Preserve Existing Architecture**:
+   - Backend follows Express router/middleware/model separation with Mongoose.
+   - Frontend uses React 19, functional components, hooks, Tailwind CSS, and Axios services.
+2. **Input Validation**:
+   - Validate untrusted input in the backend using **Zod**.
+   - Validate file uploads using magic-byte inspections (see `backend/middlewares/fileUpload.js`).
+3. **Security First**:
+   - Never hardcode secrets, API keys, or private tokens.
+   - Do not trust client-supplied user IDs or roles; always rely on `req.user` verified via JWT.
+   - Sanitize error messages in production to avoid leaking database schemas or internal stack traces.
+4. **No Unnecessary Dependencies**:
+   - Avoid adding large third-party libraries for trivial utilities. Discuss new dependencies with maintainers.
+
+---
+
+## 8. Testing Requirements
+
+All contributions must pass local tests before submitting a pull request:
+
+```bash
+# Run backend tests
+cd backend
+npm test
+
+# Run frontend tests & production build
+cd ../frontend
+npm test
+npm run build
+```
+
+- If you add a new endpoint or utility, provide accompanying unit or integration tests in `backend/tests/` or `frontend/tests/`.
+- Do not mark checks as passed unless you have actually executed them locally.
+
+---
+
+## 9. Pull Request Process
+
+When your changes are tested and ready:
+
+1. **Push to Your Fork**:
+   ```bash
+   git push origin feature/your-feature-name
+   ```
+2. **Open a Pull Request**:
+   - Open a PR against the `main` branch of `TGW-Innovators/EventBuddy-TGW`.
+   - Fill out the provided **Pull Request Template** completely.
+   - Reference the issue number you were assigned (e.g., `Closes #42`).
+   - Include screenshots or screen recordings for any visible UI changes.
+3. **Code Review**:
+   - Maintainers will review your submission and may request revisions.
+   - Respond constructively to feedback and push updates directly to your branch.
+
+---
+
+## 10. Starter Tasks for New Contributors
+
+If you are looking for an issue to begin with, please consult [docs/CONTRIBUTOR_STARTER_TASKS.md](docs/CONTRIBUTOR_STARTER_TASKS.md) for curated, prioritized tasks ranked by difficulty.
