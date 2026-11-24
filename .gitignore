@@ -6,39 +6,47 @@ node_modules/
 
 # ─── Environment files (NEVER commit secrets) ───────────
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
 frontend/.env
-frontend/.env.local
+frontend/.env.*
+!frontend/.env.example
 
 # ─── Build outputs ──────────────────────────────────────
-/build
-/dist
-/.next/
-/out/
+dist/
+build/
+frontend/dist/
 
-# ─── Uploads (local file storage, not for git) ──────────
+# ─── Uploads & Temp Files (Local storage, not for git) ──
 backend/uploads/
+backend/temp/
 uploads/
+temp/
 
 # ─── Logs ───────────────────────────────────────────────
+logs/
+*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
-*.log
+pnpm-debug.log*
 
-# ─── OS ─────────────────────────────────────────────────
+# ─── Testing & Coverage ─────────────────────────────────
+coverage/
+.nyc_output/
+
+# ─── IDE & OS Metadata ──────────────────────────────────
 .DS_Store
 Thumbs.db
 *.pem
+.vscode/
+!.vscode/extensions.json
+.idea/
 
-# ─── Testing ────────────────────────────────────────────
-/coverage
-
-# ─── TypeScript ─────────────────────────────────────────
-*.tsbuildinfo
-next-env.d.ts
-
-# ─── Vercel ─────────────────────────────────────────────
-.vercel
+# ─── Video Artifacts (Large media files, not for git) ───
+*.mp4
+eventbuddy-scroll-animation/videos/
+frontend/public/videos/

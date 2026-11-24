@@ -1,0 +1,37 @@
+name: Documentation Issue
+description: Report missing, unclear, or outdated documentation in EventBuddy
+title: "[Docs]: "
+labels: ["documentation"]
+body:
+  - type: textarea
+    id: issue_description
+    attributes:
+      label: Documentation Issue Description
+      description: What documentation is missing, inaccurate, or confusing?
+      placeholder: Describe the documentation gap or inaccuracy...
+    validations:
+      required: true
+
+  - type: input
+    id: file_location
+    attributes:
+      label: Relevant File or Path
+      placeholder: e.g., README.md, docs/ENVIRONMENT.md, backend/README.md
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggested_correction
+    attributes:
+      label: Suggested Correction or Addition
+      description: If you know how this should be improved, please provide the suggested wording or explanation.
+      placeholder: Proposed text or instructions...
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Would you like to submit a PR?
+      options:
+        - label: I would like to submit a Pull Request to fix this documentation issue.
