@@ -128,7 +128,7 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to manage emails for this event.", 403));
       }
 
@@ -176,7 +176,7 @@ router.get(
         return next(new AppError("Event not found.", 404));
       }
 
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to view emails for this event.", 403));
       }
 
@@ -210,7 +210,7 @@ router.put(
 
       // Verify ownership via event
       const event = await Event.findById(scheduledEmail.event);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to cancel this email.", 403));
       }
 
@@ -247,7 +247,7 @@ router.post(
 
       // Verify ownership via event
       const event = await Event.findById(scheduledEmail.event);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to send this email.", 403));
       }
 

@@ -28,7 +28,7 @@ router.post(
     try {
       const event = await Event.findById(req.params.eventId);
       if (!event) return next(new AppError("Event not found.", 404));
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to manage rounds for this event.", 403));
       }
 
@@ -68,7 +68,7 @@ router.put(
     try {
       const round = await Round.findById(req.params.roundId).populate("event", "organizer");
       if (!round) return next(new AppError("Round not found.", 404));
-      if (round.event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && round.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to update this round.", 403));
       }
 
@@ -96,7 +96,7 @@ router.delete(
     try {
       const round = await Round.findById(req.params.roundId).populate("event", "organizer");
       if (!round) return next(new AppError("Round not found.", 404));
-      if (round.event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && round.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to delete this round.", 403));
       }
 

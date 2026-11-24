@@ -95,8 +95,61 @@ const validateFileContent = (req, res, next) => {
   next();
 };
 
+/**
+ * Image content validation middleware.
+ * Verifies magic bytes for JPEG, PNG, GIF, and WebP files.
+ */
+const validateImageContent = (req, res, next) => {
+  if (!req.file) {
+    return next(new AppError("No image file was uploaded.", 400));
+  }
+
+  const buffer = req.file.buffer;
+  if (!buffer || buffer.length < 12) {
+    return next(new AppError("Uploaded image file is empty or corrupted.", 400));
+  }
+
+  const ext = (req.file.originalname || "").split(".").pop().toLowerCase();
+  const hex4 = buffer.slice(0, 4).toString("hex").toUpperCase();
+  const hex3 = buffer.slice(0, 3).toString("hex").toUpperCase();
+
+  let isValid = false;
+
+  // JPEG: FF D8 FF
+  if (["jpg", "jpeg"].includes(ext) && hex3 === "FFD8FF") {
+    isValid = true;
+  }
+  // PNG: 89 50 4E 47
+  else if (ext === "png" && hex4 === "89504E47") {
+    isValid = true;
+  }
+  // GIF: 47 49 46 38 (GIF8)
+  else if (ext === "gif" && hex4 === "47494638") {
+    isValid = true;
+  }
+  // WebP: RIFF (52 49 46 46) ... WEBP (57 45 42 50 at offset 8)
+  else if (ext === "webp" && hex4 === "52494646") {
+    const webpTag = buffer.slice(8, 12).toString("ascii");
+    if (webpTag === "WEBP") {
+      isValid = true;
+    }
+  }
+
+  if (!isValid) {
+    return next(
+      new AppError(
+        `File content does not match image format (.${ext}). Upload a genuine JPEG, PNG, GIF, or WebP image.`,
+        400
+      )
+    );
+  }
+
+  next();
+};
+
 module.exports = {
   upload,
   bannerUpload,
   validateFileContent,
+  validateImageContent,
 };

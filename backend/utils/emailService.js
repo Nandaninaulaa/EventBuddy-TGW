@@ -17,7 +17,7 @@ try {
  * Includes visual Outfit/Segoe UI design styles and a mandatory unsubscribe footer.
  */
 const getBaseTemplate = (content, email) => {
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
   const unsubUrl = `${clientUrl}/unsubscribe?email=${encodeURIComponent(email || "")}`;
 
   return `
@@ -70,10 +70,10 @@ const getBaseTemplate = (content, email) => {
  * Dispatches mail transport helper supporting SMTP, SendGrid, and Resend.
  */
 const sendMailHelper = async ({ to, subject, html, text }) => {
-  const emailService = (process.env.EMAIL_SERVICE || "").toLowerCase();
-  const apiKey = process.env.EMAIL_API_KEY;
+  const apiKey = process.env.EMAIL_API_KEY || process.env.RESEND_API_KEY;
+  const emailService = (process.env.EMAIL_SERVICE || (process.env.RESEND_API_KEY ? "resend" : "")).toLowerCase();
   const emailFrom = process.env.EMAIL_FROM || "noreply@eventbuddy.com";
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
   const unsubscribeHeaderValue = `<mailto:unsubscribe@eventbuddy.com>, <${clientUrl}/unsubscribe?email=${encodeURIComponent(to)}>`;
 
   if (apiKey && emailService === "sendgrid") {
@@ -171,7 +171,7 @@ const sendOtpEmail = async (email, otp, name) => {
  * 2. Welcome Email (Post-Registration)
  */
 const sendWelcomeEmail = async (email, name, role = "participant") => {
-  const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
   const dashboardUrl = role === "organizer" ? `${clientUrl}/organizer/dashboard` : `${clientUrl}/participant/dashboard`;
 
   const { subject, html, text } = emailTemplates.getWelcomeEmail({

@@ -30,10 +30,22 @@ app.use(helmet());
 // Limit JSON payload size to 10mb
 app.use(express.json({ limit: "10mb" }));
 
+// Validate critical configuration on startup in production
+if (process.env.NODE_ENV === "production") {
+  const missing = [];
+  if (!process.env.JWT_SECRET) missing.push("JWT_SECRET");
+  if (!process.env.MONGO_URI && !process.env.MONGODB_URI) missing.push("MONGO_URI or MONGODB_URI");
+  if (missing.length > 0) {
+    console.error(`[FATAL] Missing required production environment variables: ${missing.join(", ")}`);
+    process.exit(1);
+  }
+}
+
 // Enable CORS for client domain requests
+const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "http://localhost:5173",
+    origin: clientUrl,
     credentials: true,
   })
 );
@@ -122,7 +134,7 @@ app.use(errorHandler);
 
 // Establish database connection and start Express port listener
 const PORT = process.env.PORT || 5000;
-const MONGO_URI = process.env.MONGO_URI || "mongodb://127.0.0.1:27017/EventBuddy";
+const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/EventBuddy";
 
 mongoose
   .connect(MONGO_URI)

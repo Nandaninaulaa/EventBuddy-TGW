@@ -35,7 +35,9 @@ const registerSchema = z.object({
     .regex(/[A-Z]/, "Password must contain at least 1 uppercase letter")
     .regex(/[0-9]/, "Password must contain at least 1 number")
     .regex(/[^A-Za-z0-9]/, "Password must contain at least 1 special character"),
-  role: z.enum(["organizer", "participant", "judge", "admin"]).default("participant")
+  // Role is restricted to participant or organizer on self-registration
+  // Privileged roles (admin, judge) must be provisioned by existing administrators
+  role: z.enum(["organizer", "participant"]).default("participant")
 });
 
 const loginSchema = z.object({
@@ -66,7 +68,7 @@ const resendOtpSchema = z.object({
 // @desc    Initiate Google OAuth flow
 router.get("/google", (req, res, next) => {
   if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
-    return res.redirect(`${process.env.CLIENT_URL || "http://localhost:5173"}/login?error=google_not_configured`);
+    return res.redirect(`${process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173"}/login?error=google_not_configured`);
   }
   passport.authenticate("google", { scope: ["profile", "email"], session: false })(req, res, next);
 });
@@ -77,7 +79,7 @@ router.get(
   "/google/callback",
   (req, res, next) => {
     passport.authenticate("google", { session: false }, (err, data) => {
-      const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+      const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
       if (err || !data) {
         return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(err?.message || "google_auth_failed")}`);
       }
@@ -111,7 +113,7 @@ router.get(
 // @desc    Initiate Facebook OAuth flow
 router.get("/facebook", (req, res, next) => {
   if (!process.env.FACEBOOK_APP_ID || !process.env.FACEBOOK_APP_SECRET) {
-    return res.redirect(`${process.env.CLIENT_URL || "http://localhost:5173"}/login?error=facebook_not_configured`);
+    return res.redirect(`${process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173"}/login?error=facebook_not_configured`);
   }
   passport.authenticate("facebook", { scope: ["email"], session: false })(req, res, next);
 });
@@ -122,7 +124,7 @@ router.get(
   "/facebook/callback",
   (req, res, next) => {
     passport.authenticate("facebook", { session: false }, (err, data) => {
-      const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+      const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
       if (err || !data) {
         return res.redirect(`${clientUrl}/login?error=${encodeURIComponent(err?.message || "facebook_auth_failed")}`);
       }
@@ -932,7 +934,7 @@ router.post("/forgot-password", authLimiter, async (req, res, next) => {
     await user.save();
 
     // Send email
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+    const frontendUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
     const resetUrl = `${frontendUrl}/reset-password?token=${rawToken}&email=${encodeURIComponent(user.email)}`;
 
     await sendPasswordResetEmail(user.email, user.name, resetUrl);

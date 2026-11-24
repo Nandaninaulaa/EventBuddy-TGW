@@ -392,7 +392,7 @@ router.get(
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to view registrations for this event.", 403));
       }
 

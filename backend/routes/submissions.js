@@ -288,8 +288,8 @@ router.post(
         return next(new AppError("Submission not found.", 404));
       }
 
-      // Ownership check
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      // Ownership check (or system admin)
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
       }
 
@@ -329,8 +329,8 @@ router.post(
         return next(new AppError("Submission not found.", 404));
       }
 
-      // Ownership check
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      // Ownership check (or system admin)
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
       }
 
@@ -372,8 +372,8 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      // Owner check
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      // Owner check (or system admin)
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to generate shortlists for this event.", 403));
       }
 
@@ -432,8 +432,8 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      // Owner check
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      // Owner check (or system admin)
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to manage submissions for this event.", 403));
       }
 
@@ -508,7 +508,7 @@ router.get(
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to view submissions for this event.", 403));
       }
 
@@ -556,7 +556,7 @@ router.put(
         return next(new AppError("Submission not found.", 404));
       }
 
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to grade this submission.", 403));
       }
 
@@ -627,7 +627,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -669,7 +669,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -736,7 +736,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -795,7 +795,7 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
   try {
     const event = await Event.findById(req.params.eventId);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized.", 403));
     }
     

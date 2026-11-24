@@ -31,7 +31,7 @@ router.post(
     try {
       const event = await Event.findById(req.params.eventId).populate("organizer", "name email");
       if (!event) return next(new AppError("Event not found.", 404));
-      if (event.organizer._id.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer._id.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to post announcements for this event.", 403));
       }
 
@@ -141,7 +141,7 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
   try {
     const announcement = await Announcement.findById(req.params.id);
     if (!announcement) return next(new AppError("Announcement not found.", 404));
-    if (announcement.author.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && announcement.author.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to update this announcement.", 403));
     }
 
@@ -165,7 +165,7 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
   try {
     const announcement = await Announcement.findById(req.params.id);
     if (!announcement) return next(new AppError("Announcement not found.", 404));
-    if (announcement.author.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && announcement.author.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to delete this announcement.", 403));
     }
 

@@ -6,6 +6,24 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
+const rateLimit = require("express-rate-limit");
+
+// Rate limiter for expensive AI generation calls (production protection with local bypass)
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // 20 blueprint generations per IP per window
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => {
+    if (process.env.NODE_ENV !== "production") return true;
+    const ip = req.ip || req.connection?.remoteAddress || "";
+    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
+  },
+  message: {
+    success: false,
+    message: "Too many AI generation requests. Please try again after 15 minutes.",
+  },
+});
 
 // Zod validation schema for Event payload
 const eventValidationSchema = z.object({
@@ -349,7 +367,7 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to update this event.", 403));
     }
 
@@ -392,8 +410,8 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
       return next(new AppError("Event not found.", 404));
     }
 
-    // Owner check
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    // Owner check (or system admin)
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to delete this event.", 403));
     }
 
@@ -451,7 +469,7 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
     }
 
     // Owner check
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to update this event.", 403));
     }
 
@@ -469,7 +487,7 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
 
 // @route   POST /api/events/ai-generate-idea
 // @desc    Generate interactive hackathon blueprint using OpenRouter AI
-router.post("/ai-generate-idea", async (req, res, next) => {
+router.post("/ai-generate-idea", aiLimiter, async (req, res, next) => {
   try {
     const openRouterClient = require("../utils/openRouterClient");
     const { topic, category } = req.body;
@@ -541,8 +559,8 @@ Return a raw JSON object (no markdown code blocks, no extra text) matching this 
 // @route   POST /api/events/:id/banner
 // @desc    Upload an event banner image (Organizer only, owner check)
 router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
-  const { bannerUpload } = require("../middlewares/fileUpload");
-  return bannerUpload.single("banner");
+  const { bannerUpload, validateImageContent } = require("../middlewares/fileUpload");
+  return [bannerUpload.single("banner"), validateImageContent];
 })(), async (req, res, next) => {
   try {
     const event = await Event.findById(req.params.id);
@@ -550,7 +568,7 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to manage this event.", 403));
     }
 
@@ -593,7 +611,7 @@ router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"),
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to update this event.", 403));
     }
 
@@ -627,7 +645,7 @@ router.post("/:id/judges", protect, authorize("organizer", "admin"), async (req,
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage judges for this event.", 403));
     }
 
@@ -662,7 +680,7 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage judges for this event.", 403));
     }
 
