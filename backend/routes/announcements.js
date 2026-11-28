@@ -12,7 +12,7 @@ const { sendMailHelper } = require("../utils/emailService");
 router.get("/event/:eventId", async (req, res, next) => {
   try {
     const announcements = await Announcement.find({ event: req.params.eventId })
-      .populate("author", "name email")
+      .populate("author", "name avatar role")
       .sort({ isPinned: -1, createdAt: -1 });
 
     res.status(200).json({ success: true, announcements });
@@ -71,7 +71,7 @@ router.post(
         }
       }
 
-      await announcement.populate("author", "name email");
+      await announcement.populate("author", "name avatar role");
 
       // Emit via socket if available
       try {
@@ -116,7 +116,7 @@ router.post(
         visibleTo: "all",
       });
 
-      await announcement.populate("author", "name email");
+      await announcement.populate("author", "name avatar role");
 
       try {
         const { getIO } = require("../socket");

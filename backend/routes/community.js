@@ -4,16 +4,116 @@ const Community = require("../models/Community");
 const Message = require("../models/Message");
 const Poll = require("../models/Poll");
 const Event = require("../models/Event");
+const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const {
+  verifyEventAccess,
+  verifyCommunityChannelAccess,
+} = require("../socket");
+
+/**
+ * Checks whether an authenticated user is authorized to access and participate
+ * in an event community space.
+ * Authorization requires:
+ * 1. Admin or event organizer
+ * 2. Assigned judge
+ * 3. Confirmed registered participant
+ */
+const verifyCommunityEventAccess = async (event, user) => {
+  if (!user) {
+    return {
+      allowed: false,
+      status: 401,
+      message: "Authentication required to access community space.",
+    };
+  }
+
+  if (!event) {
+    return {
+      allowed: false,
+      status: 404,
+      message: "Event not found.",
+    };
+  }
+
+  // Draft event protection
+  if (event.status === "draft") {
+    if (
+      user.role === "admin" ||
+      (event.organizer && event.organizer.toString() === user._id.toString())
+    ) {
+      return { allowed: true, role: user.role === "admin" ? "admin" : "organizer" };
+    }
+    return {
+      allowed: false,
+      status: 403,
+      message: "Draft events are not accessible.",
+    };
+  }
+
+  // Admin override
+  if (user.role === "admin") {
+    return { allowed: true, role: "admin" };
+  }
+
+  // Event organizer
+  if (event.organizer && event.organizer.toString() === user._id.toString()) {
+    return { allowed: true, role: "organizer" };
+  }
+
+  // Assigned judge panel
+  if (
+    event.judges &&
+    event.judges.some(
+      (j) =>
+        (j.user && j.user.toString() === user._id.toString()) ||
+        (user.email &&
+          j.email &&
+          j.email.toLowerCase() === user.email.toLowerCase())
+    )
+  ) {
+    return { allowed: true, role: "moderator" };
+  }
+
+  // Confirmed registered participant
+  const registration = await Registration.findOne({
+    event: event._id,
+    $or: [
+      { participant: user._id },
+      { "teamMembers.user": user._id },
+      { "teamMembers.email": user.email?.toLowerCase() },
+    ],
+    status: "registered",
+  });
+
+  if (registration) {
+    return { allowed: true, role: "member", registration };
+  }
+
+  return {
+    allowed: false,
+    status: 403,
+    message:
+      "Forbidden: You must have a confirmed registration or organizer privileges to access this community space.",
+  };
+};
 
 // @route   GET /api/community/event/:eventId
-// @desc    Get or auto-create community for an event
+// @desc    Get or auto-create community for an event with strict authorization
 router.get("/event/:eventId", protect, async (req, res, next) => {
   try {
     const { eventId } = req.params;
-    const event = await Event.findById(eventId);
+    const event = await Event.findById(eventId).select(
+      "_id title organizer visibility status bannerUrl judges"
+    );
     if (!event) return next(new AppError("Event not found.", 404));
+
+    // Verify user authorization for this event community
+    const authCheck = await verifyCommunityEventAccess(event, req.user);
+    if (!authCheck.allowed) {
+      return next(new AppError(authCheck.message, authCheck.status));
+    }
 
     let community = await Community.findOne({ event: eventId });
 
@@ -34,21 +134,22 @@ router.get("/event/:eventId", protect, async (req, res, next) => {
       });
     }
 
-    // Check if current user is member, if not auto-join
+    // Check if current authorized user is in members list; if not, add with appropriate role
     const isMember = community.members.some(
-      (m) => m.user.toString() === req.user._id.toString()
+      (m) => m.user && m.user.toString() === req.user._id.toString()
     );
 
     if (!isMember) {
       community.members.push({
         user: req.user._id,
-        role: req.user.role === "organizer" || req.user.role === "admin" ? "moderator" : "member",
+        role: authCheck.role || "member",
         joinedAt: new Date(),
       });
       await community.save();
     }
 
-    await community.populate("members.user", "name email avatar role");
+    // Populate members without exposing sensitive email PII
+    await community.populate("members.user", "name avatar role");
 
     res.status(200).json({
       success: true,
@@ -60,7 +161,7 @@ router.get("/event/:eventId", protect, async (req, res, next) => {
 });
 
 // @route   GET /api/community/:communityId/channel/:channelId/messages
-// @desc    Get message history for channel
+// @desc    Get message history for channel (Authorized community members only)
 router.get(
   "/:communityId/channel/:channelId/messages",
   protect,
@@ -69,11 +170,20 @@ router.get(
       const { communityId, channelId } = req.params;
       const limit = parseInt(req.query.limit) || 50;
 
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
       const messages = await Message.find({
         community: communityId,
         channel: channelId,
       })
-        .populate("sender", "name email avatar role")
+        .populate("sender", "name avatar role")
         .populate("replyTo", "content sender")
         .sort({ createdAt: 1 })
         .limit(limit);
@@ -89,7 +199,7 @@ router.get(
 );
 
 // @route   POST /api/community/:communityId/channel/:channelId/messages
-// @desc    Send a message in a channel
+// @desc    Send a message in a channel (Authorized members only, role-checked for announcement channels)
 router.post(
   "/:communityId/channel/:channelId/messages",
   protect,
@@ -102,6 +212,33 @@ router.post(
         return next(new AppError("Message content cannot be empty.", 400));
       }
 
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      // Restrict announcement channels to organizers, moderators, and administrators
+      const channel =
+        access.community.channels &&
+        access.community.channels.find((c) => c.id === channelId);
+
+      if (
+        channel &&
+        channel.type === "announcement" &&
+        !["admin", "organizer", "moderator"].includes(access.role)
+      ) {
+        return next(
+          new AppError(
+            "Forbidden: Only organizers and moderators can post messages in announcement channels.",
+            403
+          )
+        );
+      }
+
       const message = await Message.create({
         community: communityId,
         channel: channelId,
@@ -111,7 +248,8 @@ router.post(
         replyTo: replyTo || null,
       });
 
-      await message.populate("sender", "name email avatar role");
+      // Populate sender with sanitized public profile fields (no email)
+      await message.populate("sender", "name avatar role");
       if (replyTo) {
         await message.populate("replyTo", "content sender");
       }
@@ -121,7 +259,10 @@ router.post(
         const { getIO } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit("chat_message", message);
+          io.to(`channel_${communityId}_${channelId}`).emit(
+            "chat_message",
+            message
+          );
           io.to(`community_${communityId}`).emit("community_activity", {
             channelId,
             message,
@@ -142,7 +283,7 @@ router.post(
 );
 
 // @route   POST /api/community/messages/:messageId/react
-// @desc    Toggle an emoji reaction on a message
+// @desc    Toggle an emoji reaction on a message (Authorized members only)
 router.post("/messages/:messageId/react", protect, async (req, res, next) => {
   try {
     const { messageId } = req.params;
@@ -152,6 +293,16 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 
     const message = await Message.findById(messageId);
     if (!message) return next(new AppError("Message not found.", 404));
+
+    // Verify user authorization for this community and channel
+    const access = await verifyCommunityChannelAccess(
+      message.community,
+      message.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
 
     const reactionIndex = message.reactions.findIndex((r) => r.emoji === emoji);
     const userId = req.user._id;
@@ -174,17 +325,20 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
     }
 
     await message.save();
-    await message.populate("sender", "name email avatar role");
+    await message.populate("sender", "name avatar role");
 
     // Emit reaction update
     try {
       const { getIO } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${message.community}_${message.channel}`).emit("message_reaction", {
-          messageId: message._id,
-          reactions: message.reactions,
-        });
+        io.to(`channel_${message.community}_${message.channel}`).emit(
+          "message_reaction",
+          {
+            messageId: message._id,
+            reactions: message.reactions,
+          }
+        );
       }
     } catch (sErr) {
       console.error("Socket reaction emit error:", sErr);
@@ -200,18 +354,28 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 });
 
 // @route   GET /api/community/:communityId/channel/:channelId/polls
-// @desc    Get all polls for a channel
+// @desc    Get all polls for a channel (Authorized members only)
 router.get(
   "/:communityId/channel/:channelId/polls",
   protect,
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
+
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
       const polls = await Poll.find({
         community: communityId,
         channel: channelId,
       })
-        .populate("creator", "name avatar")
+        .populate("creator", "name avatar role")
         .sort({ createdAt: -1 });
 
       res.status(200).json({
@@ -225,7 +389,7 @@ router.get(
 );
 
 // @route   POST /api/community/:communityId/channel/:channelId/polls
-// @desc    Create a new poll
+// @desc    Create a new poll (Authorized members only, restricted in announcement channels)
 router.post(
   "/:communityId/channel/:channelId/polls",
   protect,
@@ -234,9 +398,37 @@ router.post(
       const { communityId, channelId } = req.params;
       const { question, options, expiresAt } = req.body;
 
-      if (!question?.trim()) return next(new AppError("Poll question is required.", 400));
+      if (!question?.trim())
+        return next(new AppError("Poll question is required.", 400));
       if (!Array.isArray(options) || options.length < 2) {
         return next(new AppError("At least 2 poll options are required.", 400));
+      }
+
+      const access = await verifyCommunityChannelAccess(
+        communityId,
+        channelId,
+        req.user
+      );
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      // Restrict poll creation in announcement channels
+      const channel =
+        access.community.channels &&
+        access.community.channels.find((c) => c.id === channelId);
+
+      if (
+        channel &&
+        channel.type === "announcement" &&
+        !["admin", "organizer", "moderator"].includes(access.role)
+      ) {
+        return next(
+          new AppError(
+            "Forbidden: Only organizers and moderators can create polls in announcement channels.",
+            403
+          )
+        );
       }
 
       const formattedOptions = options.map((opt, idx) => ({
@@ -254,13 +446,16 @@ router.post(
         expiresAt: expiresAt || null,
       });
 
-      await poll.populate("creator", "name avatar");
+      await poll.populate("creator", "name avatar role");
 
       try {
         const { getIO } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit("poll_created", poll);
+          io.to(`channel_${communityId}_${channelId}`).emit(
+            "poll_created",
+            poll
+          );
         }
       } catch (sErr) {
         console.error("Socket poll emit error:", sErr);
@@ -277,7 +472,7 @@ router.post(
 );
 
 // @route   POST /api/community/polls/:pollId/vote
-// @desc    Vote on a poll option
+// @desc    Vote on a poll option (Authorized community members only)
 router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
   try {
     const { pollId } = req.params;
@@ -287,6 +482,16 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     const poll = await Poll.findById(pollId);
     if (!poll) return next(new AppError("Poll not found.", 404));
+
+    // Verify user authorization for this community and channel
+    const access = await verifyCommunityChannelAccess(
+      poll.community,
+      poll.channel,
+      req.user
+    );
+    if (!access.allowed) {
+      return next(new AppError(access.reason, access.status || 403));
+    }
 
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));
     if (poll.expiresAt && new Date() > new Date(poll.expiresAt)) {
@@ -311,14 +516,17 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     targetOption.votes.push(userId);
     await poll.save();
-    await poll.populate("creator", "name avatar");
+    await poll.populate("creator", "name avatar role");
 
     // Emit live vote update
     try {
       const { getIO } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${poll.community}_${poll.channel}`).emit("poll_voted", poll);
+        io.to(`channel_${poll.community}_${poll.channel}`).emit(
+          "poll_voted",
+          poll
+        );
       }
     } catch (sErr) {
       console.error("Socket poll vote emit error:", sErr);

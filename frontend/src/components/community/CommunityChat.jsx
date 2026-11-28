@@ -19,6 +19,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [polls, setPolls] = useState([]);
   const [inputText, setInputText] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [authError, setAuthError] = useState(null);
   const [isSending, setIsSending] = useState(false);
   const [typingUsers, setTypingUsers] = useState(new Set());
   
@@ -38,6 +39,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
 
     const fetchCommunity = async () => {
       setIsLoading(true);
+      setAuthError(null);
       try {
         const res = await api.get(`/community/event/${eventId}`);
         if (res.data?.success) {
@@ -45,6 +47,14 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         }
       } catch (err) {
         console.error("Failed to load community:", err);
+        if (err.response?.status === 403) {
+          setAuthError(
+            err.response?.data?.message ||
+              "This community space is reserved for confirmed participants and organizers. Please register for the event to join the conversation."
+          );
+        } else if (err.response?.status === 401) {
+          setAuthError("Please log in to participate in the community discussion.");
+        }
       } finally {
         setIsLoading(false);
       }
@@ -61,12 +71,19 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socketRef.current = socket;
 
     const roomName = `channel_${community._id}_${activeChannel}`;
-    socket.emit("join_channel", `${community._id}_${activeChannel}`);
+    socket.emit("join_channel", {
+      communityId: community._id,
+      channelId: activeChannel,
+    });
 
     // Fetch messages & polls for this channel
     fetchChannelData(community._id, activeChannel);
 
     // Socket Event Handlers
+    const handleSocketError = (err) => {
+      console.warn("[CommunityChat] Socket error:", err?.message);
+    };
+
     const handleNewMessage = (msg) => {
       if (msg.channel === activeChannel) {
         setMessages((prev) => [...prev, msg]);
@@ -107,6 +124,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     };
 
+    socket.on("socket_error", handleSocketError);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
     socket.on("poll_created", handlePollCreated);
@@ -115,7 +133,11 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("user_stop_typing", handleUserStopTyping);
 
     return () => {
-      socket.emit("leave_channel", `${community._id}_${activeChannel}`);
+      socket.emit("leave_channel", {
+        communityId: community._id,
+        channelId: activeChannel,
+      });
+      socket.off("socket_error", handleSocketError);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
       socket.off("poll_created", handlePollCreated);
@@ -269,6 +291,22 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     return (
       <div className="glass-card border border-white/10 p-8 rounded-3xl flex items-center justify-center min-h-[300px]">
         <div className="h-8 w-8 animate-spin rounded-full border-4 border-primary border-t-transparent" />
+      </div>
+    );
+  }
+
+  if (authError) {
+    return (
+      <div className="glass-card border border-white/10 p-8 rounded-3xl flex flex-col items-center justify-center text-center space-y-3 min-h-[260px] bg-slate-900/40">
+        <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center text-xl">
+          🔒
+        </div>
+        <h4 className="text-sm font-bold text-white uppercase tracking-wider">
+          Cohort Community Access Restricted
+        </h4>
+        <p className="text-xs text-slate-400 max-w-md">
+          {authError}
+        </p>
       </div>
     );
   }
