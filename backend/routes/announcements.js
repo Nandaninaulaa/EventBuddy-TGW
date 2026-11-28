@@ -15,37 +15,65 @@ const { verifyEventOwnership } = require("../socket");
  * Optional authentication middleware:
  * If an Authorization Bearer token is provided, decodes and populates req.user.
  * If no token is provided, gracefully continues with req.user = null (guest).
+ * If a Bearer token is provided but is invalid or expired, rejects with 401.
  */
 const optionalAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
-      const rawToken = authHeader.slice(7).trim();
-      if (
-        rawToken &&
-        rawToken !== "null" &&
-        rawToken !== "undefined" &&
-        process.env.JWT_SECRET
-      ) {
-        try {
-          const decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
-          if (decoded && decoded.id) {
-            const user = await User.findById(decoded.id).select(
-              "_id role name email isVerified"
-            );
-            if (user && user.isVerified) {
-              req.user = user;
-            }
-          }
-        } catch (jwtErr) {
-          // Token expired or invalid: treat as unauthenticated
-          req.user = null;
-        }
+    if (authHeader && authHeader.startsWith("Bearer")) {
+      const parts = authHeader.split(" ");
+      const rawToken = parts.length > 1 ? parts[1].trim() : "";
+      if (!rawToken || rawToken === "null" || rawToken === "undefined") {
+        return next(
+          new AppError("Not authorized, invalid token provided.", 401)
+        );
       }
+
+      if (!process.env.JWT_SECRET) {
+        return next(new AppError("JWT secret not configured.", 500));
+      }
+
+      let decoded;
+      try {
+        decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
+      } catch (jwtErr) {
+        return next(
+          new AppError("Not authorized, token expired or invalid.", 401)
+        );
+      }
+
+      if (!decoded || !decoded.id) {
+        return next(
+          new AppError("Not authorized, token payload invalid.", 401)
+        );
+      }
+
+      const user = await User.findById(decoded.id).select(
+        "_id role name email isVerified"
+      );
+      if (!user) {
+        return next(
+          new AppError(
+            "The user belonging to this token no longer exists.",
+            401
+          )
+        );
+      }
+      if (!user.isVerified) {
+        return next(
+          new AppError(
+            "Please verify your account before accessing this resource.",
+            403
+          )
+        );
+      }
+      req.user = user;
+    } else {
+      req.user = null;
     }
     next();
   } catch (err) {
-    next();
+    next(err);
   }
 };
 
@@ -127,6 +155,80 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
 
   // Public guests and unregistered viewers only receive announcements visible to "all"
   return ["all"];
+};
+
+/**
+ * Resolves the recipient list for announcement email dispatches based on audience:
+ * - "shortlisted": Only confirmed participants whose submissions or teams are shortlisted.
+ * - "registered" | "all": Confirmed registered participants and accepted team members.
+ * Non-shortlisted participants NEVER receive shortlisted announcements.
+ * Deduplicates recipient email addresses and avoids exposing recipient PII in responses/logs.
+ */
+const getAnnouncementEmailRecipients = async (
+  eventId,
+  visibleTo = "registered"
+) => {
+  if (!eventId) return [];
+
+  const recipientMap = new Map();
+
+  const addRecipient = (name, email) => {
+    if (!email || typeof email !== "string") return;
+    const cleanEmail = email.toLowerCase().trim();
+    if (cleanEmail && !recipientMap.has(cleanEmail)) {
+      recipientMap.set(cleanEmail, {
+        name:
+          (name && typeof name === "string" ? name.trim() : "") ||
+          "Participant",
+        email: cleanEmail,
+      });
+    }
+  };
+
+  if (visibleTo === "shortlisted") {
+    // Only participants and team members with a shortlisted submission
+    const shortlistedSubmissions = await Submission.find({
+      event: eventId,
+      $or: [
+        { shortlistStatus: "shortlisted" },
+        { status: { $in: ["shortlisted", "winner"] } },
+      ],
+    }).populate("participant", "name email");
+
+    for (const sub of shortlistedSubmissions) {
+      if (sub.participant && sub.participant.email) {
+        addRecipient(sub.participant.name, sub.participant.email);
+      }
+      if (Array.isArray(sub.teamMembers)) {
+        for (const tm of sub.teamMembers) {
+          if (tm && tm.email) {
+            addRecipient(tm.name, tm.email);
+          }
+        }
+      }
+    }
+  } else {
+    // "registered" or "all": confirmed registered attendees and accepted team members
+    const registrations = await Registration.find({
+      event: eventId,
+      status: "registered",
+    }).populate("participant", "name email");
+
+    for (const reg of registrations) {
+      if (reg.participant && reg.participant.email) {
+        addRecipient(reg.participant.name, reg.participant.email);
+      }
+      if (Array.isArray(reg.teamMembers)) {
+        for (const tm of reg.teamMembers) {
+          if (tm && tm.email && (!tm.status || tm.status === "accepted")) {
+            addRecipient(tm.name, tm.email);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(recipientMap.values());
 };
 
 // @route   GET /api/announcements/event/:eventId
@@ -234,16 +336,23 @@ router.post(
         );
       }
 
-      const { title, body, priority, isPinned, visibleTo, sendEmail } = req.body;
+      const { title, body, priority, isPinned, visibleTo, sendEmail } =
+        req.body;
       if (!title?.trim())
         return next(new AppError("Announcement title is required.", 400));
       if (!body?.trim())
         return next(new AppError("Announcement body is required.", 400));
 
       const validVisibilities = ["all", "registered", "shortlisted"];
-      const targetVisibility = validVisibilities.includes(visibleTo)
-        ? visibleTo
-        : "registered";
+      if (visibleTo !== undefined && !validVisibilities.includes(visibleTo)) {
+        return next(
+          new AppError(
+            "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+            400
+          )
+        );
+      }
+      const targetVisibility = visibleTo || "registered";
 
       const announcement = await Announcement.create({
         event: req.params.eventId,
@@ -255,20 +364,20 @@ router.post(
         visibleTo: targetVisibility,
       });
 
-      // Optionally send email to registered participants
+      // Optionally send email to audience-qualified recipients
       if (sendEmail) {
         try {
-          const registrations = await Registration.find({
-            event: req.params.eventId,
-            status: "registered",
-          }).populate("participant", "name email");
+          const recipients = await getAnnouncementEmailRecipients(
+            req.params.eventId,
+            targetVisibility
+          );
 
-          const emailPromises = registrations.map((reg) =>
+          const emailPromises = recipients.map((rec) =>
             sendMailHelper({
-              to: reg.participant.email,
+              to: rec.email,
               subject: `[${event.title}] ${title}`,
-              text: `Hello ${reg.participant.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
-              html: `<p>Hello <strong>${reg.participant.name}</strong>,</p><p>${body.replace(/\n/g, "<br>")}</p><p>— <em>${event.title} Organizer Team</em></p>`,
+              text: `Hello ${rec.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
+              html: `<p>Hello <strong>${rec.name}</strong>,</p><p>${body.replace(/\n/g, "<br>")}</p><p>— <em>${event.title} Organizer Team</em></p>`,
             }).catch(console.error)
           );
           await Promise.all(emailPromises);
@@ -344,9 +453,15 @@ router.post(
       }
 
       const validVisibilities = ["all", "registered", "shortlisted"];
-      const targetVisibility = validVisibilities.includes(visibleTo)
-        ? visibleTo
-        : "all";
+      if (visibleTo !== undefined && !validVisibilities.includes(visibleTo)) {
+        return next(
+          new AppError(
+            "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+            400
+          )
+        );
+      }
+      const targetVisibility = visibleTo || "all";
 
       const announcement = await Announcement.create({
         event: eventId,
@@ -410,7 +525,15 @@ router.put(
       if (body !== undefined) announcement.body = body.trim();
       if (priority !== undefined) announcement.priority = priority;
       if (isPinned !== undefined) announcement.isPinned = isPinned;
-      if (visibleTo !== undefined && ["all", "registered", "shortlisted"].includes(visibleTo)) {
+      if (visibleTo !== undefined) {
+        if (!["all", "registered", "shortlisted"].includes(visibleTo)) {
+          return next(
+            new AppError(
+              "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+              400
+            )
+          );
+        }
         announcement.visibleTo = visibleTo;
       }
 
@@ -453,3 +576,4 @@ router.delete(
 
 module.exports = router;
 module.exports.getAnnouncementAudiencesForUser = getAnnouncementAudiencesForUser;
+module.exports.getAnnouncementEmailRecipients = getAnnouncementEmailRecipients;

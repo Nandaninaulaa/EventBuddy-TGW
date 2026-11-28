@@ -560,12 +560,37 @@ router.put(
         return next(new AppError("Not authorized to grade this submission.", 403));
       }
 
+      const wasShortlisted =
+        submission.shortlistStatus === "shortlisted" ||
+        submission.status === "shortlisted" ||
+        submission.status === "winner";
+
       submission.status = status;
       // Mirror to shortlistStatus if applicable
       if (status === "shortlisted") submission.shortlistStatus = "shortlisted";
       if (status === "rejected") submission.shortlistStatus = "rejected";
 
       await submission.save();
+
+      const isNowShortlisted =
+        submission.shortlistStatus === "shortlisted" ||
+        submission.status === "shortlisted" ||
+        submission.status === "winner";
+
+      // Revoke shortlist socket access if participant lost shortlisted status
+      if (wasShortlisted && !isNowShortlisted) {
+        try {
+          const { revokeShortlistAccess } = require("../socket");
+          if (typeof revokeShortlistAccess === "function") {
+            const eventId = submission.event._id || submission.event;
+            const participantId =
+              submission.participant._id || submission.participant;
+            revokeShortlistAccess(eventId, participantId);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on submission unshortlist:", revErr);
+        }
+      }
 
       if (submission.participant && submission.participant.email) {
         sendMailHelper({

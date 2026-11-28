@@ -88,7 +88,7 @@ const verifyEventAccess = async (eventId, user) => {
         };
       }
 
-      // Check if user was registered prior to cancellation
+      // Check if user has an active/cancellation record
       const registration = await Registration.findOne({
         event: event._id,
         $or: [
@@ -231,9 +231,11 @@ const verifyEventAccess = async (eventId, user) => {
  * Validates whether a user is authorized to join a community channel.
  * Community channels are interactive spaces that require an authenticated user.
  * Access requires:
- * 1. Admin or event organizer, OR
- * 2. Assigned judge, OR
- * 3. Confirmed registered participant in the event.
+ * 1. Draft check enforced before any member shortcuts.
+ * 2. Admin or event organizer access preserved.
+ * 3. Assigned judge access preserved.
+ * 4. Active, confirmed registration required for all participants.
+ *    (Stale community membership records cannot bypass cancelled/waitlisted registration).
  */
 const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
   if (!user) {
@@ -262,13 +264,35 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       return { allowed: false, status: 404, reason: "Community not found." };
     }
 
-    // Event status validation
+    // 1. Status Check: Draft events restricted strictly to organizer and administrator
+    // MUST be enforced before any membership shortcuts
+    if (community.event && community.event.status === "draft") {
+      const isOrganizer =
+        community.event.organizer &&
+        community.event.organizer.toString() === user._id.toString();
+      const isAdmin = user.role === "admin";
+      if (!isOrganizer && !isAdmin) {
+        return {
+          allowed: false,
+          status: 403,
+          reason: "Forbidden: Draft events are not accessible.",
+        };
+      }
+    }
+
+    // 2. Status Check: Cancelled events restricted to administrative review
     if (community.event && community.event.status === "cancelled") {
-      return {
-        allowed: false,
-        status: 403,
-        reason: "Forbidden: This event has been cancelled.",
-      };
+      const isOrganizer =
+        community.event.organizer &&
+        community.event.organizer.toString() === user._id.toString();
+      const isAdmin = user.role === "admin";
+      if (!isOrganizer && !isAdmin) {
+        return {
+          allowed: false,
+          status: 403,
+          reason: "Forbidden: This event has been cancelled.",
+        };
+      }
     }
 
     // Verify channel exists in this community
@@ -284,12 +308,12 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       };
     }
 
-    // Admin override
+    // 3. Admin override
     if (user.role === "admin") {
       return { allowed: true, community, channelId, role: "admin" };
     }
 
-    // Event organizer override
+    // 4. Event organizer override
     if (
       community.event &&
       community.event.organizer &&
@@ -298,66 +322,61 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       return { allowed: true, community, channelId, role: "organizer" };
     }
 
-    // Existing community member
+    // 5. Assigned judge panel override
+    const isJudge =
+      community.event &&
+      community.event.judges &&
+      community.event.judges.some(
+        (j) =>
+          (j.user && j.user.toString() === user._id.toString()) ||
+          (user.email &&
+            j.email &&
+            j.email.toLowerCase() === user.email.toLowerCase())
+      );
+
+    if (isJudge) {
+      return { allowed: true, community, channelId, role: "moderator" };
+    }
+
+    // 6. Active Registration Check: Even if an existing community membership record
+    // exists, active confirmed registration is strictly required. Stale membership
+    // cannot bypass cancelled or waitlisted registrations.
+    const activeRegistration = await Registration.findOne({
+      event: community.event._id,
+      $or: [
+        { participant: user._id },
+        { "teamMembers.user": user._id },
+        { "teamMembers.email": user.email?.toLowerCase() },
+      ],
+      status: "registered",
+    });
+
+    if (!activeRegistration) {
+      return {
+        allowed: false,
+        status: 403,
+        reason:
+          "Forbidden: Active confirmed registration is required. Stale or cancelled registrations cannot access community channels.",
+      };
+    }
+
+    // User is confirmed registered: ensure recorded in members list
     const isMember =
       community.members &&
       community.members.some(
         (m) => m.user && m.user.toString() === user._id.toString()
       );
 
-    if (isMember) {
-      return { allowed: true, community, channelId, role: "member" };
-    }
-
-    // If not recorded in members yet, verify event-level permission to join
-    if (community.event) {
-      const isJudge =
-        community.event.judges &&
-        community.event.judges.some(
-          (j) =>
-            (j.user && j.user.toString() === user._id.toString()) ||
-            (user.email &&
-              j.email &&
-              j.email.toLowerCase() === user.email.toLowerCase())
-        );
-
-      if (isJudge) {
-        community.members.push({
-          user: user._id,
-          role: "moderator",
-          joinedAt: new Date(),
-        });
-        await community.save();
-        return { allowed: true, community, channelId, role: "moderator" };
-      }
-
-      const registration = await Registration.findOne({
-        event: community.event._id,
-        $or: [
-          { participant: user._id },
-          { "teamMembers.user": user._id },
-          { "teamMembers.email": user.email?.toLowerCase() },
-        ],
-        status: "registered",
+    if (!isMember) {
+      community.members.push({
+        user: user._id,
+        role: "member",
+        joinedAt: new Date(),
       });
-
-      if (registration) {
-        community.members.push({
-          user: user._id,
-          role: "member",
-          joinedAt: new Date(),
-        });
-        await community.save();
-        return { allowed: true, community, channelId, role: "member" };
-      }
+      await community.save();
     }
 
-    return {
-      allowed: false,
-      status: 403,
-      reason:
-        "Forbidden: You must be a confirmed registered participant or organizer to access this community channel.",
-    };
+    return { allowed: true, community, channelId, role: "member" };
   } catch (err) {
     console.error("[Socket.io] verifyCommunityChannelAccess error:", err);
     return {
@@ -365,6 +384,93 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       status: 500,
       reason: "Internal error checking community channel access.",
     };
+  }
+};
+
+/**
+ * Real-time socket revocation: Removes a user's active sockets from restricted
+ * event and community rooms upon cancellation or loss of eligibility.
+ */
+const revokeRegistrationAccess = async (eventId, userId) => {
+  if (!io || !eventId || !userId) return;
+
+  try {
+    const sEventId = eventId.toString();
+    const sUserId = userId.toString();
+
+    // Find any community associated with this event to clear channel rooms
+    const community = await Community.findOne({ event: sEventId }).select(
+      "_id channels"
+    );
+
+    for (const socket of io.sockets.sockets.values()) {
+      if (
+        socket.user &&
+        socket.user._id &&
+        socket.user._id.toString() === sUserId
+      ) {
+        // Leave registered and shortlisted rooms
+        socket.leave(`event_${sEventId}_registered`);
+        socket.leave(`event_${sEventId}_shortlisted`);
+
+        // If event community exists, leave channel rooms and clear authorized channels
+        if (community) {
+          const commId = community._id.toString();
+          socket.leave(`community_${commId}`);
+          if (Array.isArray(community.channels)) {
+            for (const ch of community.channels) {
+              const rName = `channel_${commId}_${ch.id}`;
+              socket.leave(rName);
+              socket.authorizedChannels?.delete(rName);
+            }
+          }
+        }
+
+        socket.emit("access_revoked", {
+          eventId: sEventId,
+          reason: "registration_revoked",
+        });
+
+        console.log(
+          `[Socket.io] Revoked registration access for socket ${socket.id} (User: ${sUserId}) on event ${sEventId}`
+        );
+      }
+    }
+  } catch (err) {
+    console.error("[Socket.io] revokeRegistrationAccess error:", err);
+  }
+};
+
+/**
+ * Real-time socket revocation: Removes a user's active sockets from shortlisted
+ * announcement rooms upon removal or rejection from a shortlist.
+ */
+const revokeShortlistAccess = (eventId, userId) => {
+  if (!io || !eventId || !userId) return;
+
+  try {
+    const sEventId = eventId.toString();
+    const sUserId = userId.toString();
+
+    for (const socket of io.sockets.sockets.values()) {
+      if (
+        socket.user &&
+        socket.user._id &&
+        socket.user._id.toString() === sUserId
+      ) {
+        socket.leave(`event_${sEventId}_shortlisted`);
+        socket.emit("access_revoked", {
+          eventId: sEventId,
+          reason: "shortlist_revoked",
+        });
+
+        console.log(
+          `[Socket.io] Revoked shortlist access for socket ${socket.id} (User: ${sUserId}) on event ${sEventId}`
+        );
+      }
+    }
+  } catch (err) {
+    console.error("[Socket.io] revokeShortlistAccess error:", err);
   }
 };
 
@@ -634,7 +740,8 @@ const initSocket = (httpServer) => {
       if (!socket.user || socket.isGuest) return;
       if (!data || typeof data !== "object") return;
 
-      const rawChannelId = typeof data.channelId === "string" ? data.channelId.trim() : "";
+      const rawChannelId =
+        typeof data.channelId === "string" ? data.channelId.trim() : "";
       if (!rawChannelId || rawChannelId.length > 128) return;
 
       const targetRoom = rawChannelId.startsWith("channel_")
@@ -642,9 +749,13 @@ const initSocket = (httpServer) => {
         : `channel_${rawChannelId}`;
 
       // Server-side verification: user must have joined the channel
-      if (!socket.authorizedChannels || !socket.authorizedChannels.has(targetRoom)) {
+      if (
+        !socket.authorizedChannels ||
+        !socket.authorizedChannels.has(targetRoom)
+      ) {
         return socket.emit("socket_error", {
-          message: "Forbidden: You cannot emit typing indicators to a channel you have not joined.",
+          message:
+            "Forbidden: You cannot emit typing indicators to a channel you have not joined.",
         });
       }
 
@@ -662,14 +773,18 @@ const initSocket = (httpServer) => {
       if (!socket.user || socket.isGuest) return;
       if (!data || typeof data !== "object") return;
 
-      const rawChannelId = typeof data.channelId === "string" ? data.channelId.trim() : "";
+      const rawChannelId =
+        typeof data.channelId === "string" ? data.channelId.trim() : "";
       if (!rawChannelId || rawChannelId.length > 128) return;
 
       const targetRoom = rawChannelId.startsWith("channel_")
         ? rawChannelId
         : `channel_${rawChannelId}`;
 
-      if (!socket.authorizedChannels || !socket.authorizedChannels.has(targetRoom)) {
+      if (
+        !socket.authorizedChannels ||
+        !socket.authorizedChannels.has(targetRoom)
+      ) {
         return;
       }
 
@@ -720,6 +835,17 @@ const initSocket = (httpServer) => {
       if (!data?.eventId) {
         return socket.emit("socket_error", {
           message: "Event ID is required for announcement broadcast.",
+        });
+      }
+
+      // Audience validation: reject unsupported visibleTo values
+      if (
+        data.visibleTo !== undefined &&
+        !["all", "registered", "shortlisted"].includes(data.visibleTo)
+      ) {
+        return socket.emit("socket_error", {
+          message:
+            "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
         });
       }
 
@@ -788,4 +914,6 @@ module.exports = {
   verifyEventOwnership,
   verifyEventAccess,
   verifyCommunityChannelAccess,
+  revokeRegistrationAccess,
+  revokeShortlistAccess,
 };

@@ -65,6 +65,13 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       email: "bob@eventbuddy.test",
       isVerified: true,
     },
+    "user-stale": {
+      _id: "user-stale",
+      role: "participant",
+      name: "Stale User",
+      email: "stale@eventbuddy.test",
+      isVerified: true,
+    },
   };
 
   const mockEvents = {
@@ -125,6 +132,16 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
         role: "member",
         joinedAt: new Date(),
       },
+      {
+        user: {
+          _id: "user-stale",
+          name: "Stale User",
+          role: "participant",
+          avatar: "",
+        },
+        role: "member",
+        joinedAt: new Date(),
+      },
     ],
     save: async function () {
       return this;
@@ -151,6 +168,23 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       }
       return this;
     },
+  };
+
+  const mockDraftCommunity = {
+    _id: "comm-draft-102",
+    event: mockEvents["event-draft-102"],
+    name: "Draft Community",
+    channels: [{ id: "general", name: "general", type: "text" }],
+    members: [
+      {
+        user: {
+          _id: "user-registered",
+          name: "Registered Alice",
+          role: "participant",
+        },
+        role: "member",
+      },
+    ],
   };
 
   const mockMessages = [
@@ -260,6 +294,12 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       teamMembers: [],
       status: "registered",
     },
+    {
+      event: "event-101",
+      participant: "user-stale",
+      teamMembers: [],
+      status: "cancelled",
+    },
   ];
 
   const mockSubmissions = [
@@ -286,7 +326,9 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
   const originalCommunityFindById = Community.findById;
   const originalCommunityFindOne = Community.findOne;
   const originalRegistrationFindOne = Registration.findOne;
+  const originalRegistrationFind = Registration.find;
   const originalSubmissionFindOne = Submission.findOne;
+  const originalSubmissionFind = Submission.find;
   const originalAnnouncementFind = Announcement.find;
   const originalAnnouncementCreate = Announcement.create;
   const originalMessageFind = Message.find;
@@ -299,12 +341,60 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
   before(async () => {
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
     Event.findById = (id) => makeQuery(mockEvents[id?.toString()] || null);
-    Community.findById = (id) => makeQuery(id?.toString() === "comm-101" ? mockCommunity : null);
+    Community.findById = (id) => {
+      if (id?.toString() === "comm-101") return makeQuery(mockCommunity);
+      if (id?.toString() === "comm-draft-102") return makeQuery(mockDraftCommunity);
+      return makeQuery(null);
+    };
     Community.findOne = (query) => {
       if (query.event && query.event.toString() === "event-101") {
         return makeQuery(mockCommunity);
       }
+      if (query.event && query.event.toString() === "event-draft-102") {
+        return makeQuery(mockDraftCommunity);
+      }
       return makeQuery(null);
+    };
+
+    Registration.find = (filter) => {
+      let filtered = mockRegistrations.filter((r) => {
+        if (filter.event && filter.event.toString() !== r.event.toString()) return false;
+        if (filter.status && filter.status !== r.status) return false;
+        return true;
+      });
+      const populated = filtered.map((r) => ({
+        ...r,
+        participant: mockUsers[r.participant] ? {
+          _id: mockUsers[r.participant]._id,
+          name: mockUsers[r.participant].name,
+          email: mockUsers[r.participant].email,
+        } : null,
+      }));
+      return makeQuery(populated);
+    };
+
+    Submission.find = (filter) => {
+      let filtered = mockSubmissions.filter((s) => {
+        if (filter.event && filter.event.toString() !== s.event.toString()) return false;
+        if (filter.$or) {
+          const match = filter.$or.some((c) => {
+            if (c.shortlistStatus && s.shortlistStatus === c.shortlistStatus) return true;
+            if (c.status && c.status.$in && c.status.$in.includes(s.status)) return true;
+            return false;
+          });
+          if (!match) return false;
+        }
+        return true;
+      });
+      const populated = filtered.map((s) => ({
+        ...s,
+        participant: mockUsers[s.participant] ? {
+          _id: mockUsers[s.participant]._id,
+          name: mockUsers[s.participant].name,
+          email: mockUsers[s.participant].email,
+        } : null,
+      }));
+      return makeQuery(populated);
     };
 
     Registration.findOne = (filter) => {
@@ -414,6 +504,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
 
     const communityRouter = require("../routes/community");
     const announcementsRouter = require("../routes/announcements");
+    const { getAnnouncementEmailRecipients } = require("../routes/announcements");
 
     app.use("/api/community", communityRouter);
     app.use("/api/announcements", announcementsRouter);
@@ -441,7 +532,9 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     Community.findById = originalCommunityFindById;
     Community.findOne = originalCommunityFindOne;
     Registration.findOne = originalRegistrationFindOne;
+    Registration.find = originalRegistrationFind;
     Submission.findOne = originalSubmissionFindOne;
+    Submission.find = originalSubmissionFind;
     Announcement.find = originalAnnouncementFind;
     Announcement.create = originalAnnouncementCreate;
     Message.find = originalMessageFind;
@@ -675,5 +768,125 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     const data = await resAllowed.json();
     assert.strictEqual(data.success, true);
     assert.strictEqual(data.poll.creator.email, undefined);
+  });
+  // =========================================================================
+  // SECTION 4: Phase 1.2 Audience Email Delivery, Revocation & Strict Validation
+  // =========================================================================
+  test("Finding A (Email Recipients): getAnnouncementEmailRecipients strictly partitions shortlisted vs registered", async () => {
+    const { getAnnouncementEmailRecipients } = require("../routes/announcements");
+
+    // Shortlisted audience: ONLY shortlisted finalist receives email
+    const shortlistedRecipients = await getAnnouncementEmailRecipients("event-101", "shortlisted");
+    assert.strictEqual(shortlistedRecipients.length, 1);
+    assert.strictEqual(shortlistedRecipients[0].email, "charlie@eventbuddy.test");
+    assert.strictEqual(shortlistedRecipients[0].name, "Shortlisted Charlie");
+
+    // Registered audience: ALL confirmed registered participants receive email
+    const registeredRecipients = await getAnnouncementEmailRecipients("event-101", "registered");
+    assert.strictEqual(registeredRecipients.length, 2);
+    const registeredEmails = registeredRecipients.map((r) => r.email);
+    assert.ok(registeredEmails.includes("alice@eventbuddy.test"));
+    assert.ok(registeredEmails.includes("charlie@eventbuddy.test"));
+    // Stale/cancelled user is NOT in the recipient list
+    assert.ok(!registeredEmails.includes("stale@eventbuddy.test"));
+
+    // 'all' audience: follow registered policy for email broadcast
+    const allRecipients = await getAnnouncementEmailRecipients("event-101", "all");
+    assert.strictEqual(allRecipients.length, 2);
+
+    // Verify non-shortlisted participant NEVER receives shortlisted announcement email
+    assert.ok(!shortlistedRecipients.some((r) => r.email === "alice@eventbuddy.test"));
+  });
+
+  test("Finding E (Authentication): optionalAuth REJECTS invalid or expired Bearer tokens with 401", async () => {
+    // Malformed token
+    const resInvalid = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      headers: { Authorization: "Bearer malformed.invalid.token" },
+    });
+    assert.strictEqual(resInvalid.status, 401);
+    const dataInvalid = await resInvalid.json();
+    assert.ok(dataInvalid.message.includes("Not authorized, token expired or invalid"));
+
+    // Expired token
+    const expiredToken = jwt.sign(
+      { id: "user-registered", role: "participant" },
+      JWT_SECRET,
+      { expiresIn: -10 }
+    );
+    const resExpired = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      headers: { Authorization: "Bearer " + expiredToken },
+    });
+    assert.strictEqual(resExpired.status, 401);
+
+    // Genuine unauthenticated guest continues to work (200)
+    const resGuest = await fetch(`${baseUrl}/api/announcements/event/event-101`);
+    assert.strictEqual(resGuest.status, 200);
+  });
+
+  test("Finding E (Audience Validation): REJECTS unsupported visibleTo values with 400 Bad Request", async () => {
+    // POST /api/announcements/event/:eventId with invalid visibleTo
+    const resCreate = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-organizer"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: "Invalid Audience Post",
+        body: "Test body content",
+        visibleTo: "unsupported_audience",
+      }),
+    });
+    assert.strictEqual(resCreate.status, 400);
+    const dataCreate = await resCreate.json();
+    assert.ok(dataCreate.message.includes("Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'"));
+
+    // POST /api/announcements/live-push with invalid visibleTo
+    const resLive = await fetch(`${baseUrl}/api/announcements/live-push`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-organizer"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        eventId: "event-101",
+        title: "Invalid Audience Live Push",
+        visibleTo: "super_secret",
+      }),
+    });
+    assert.strictEqual(resLive.status, 400);
+    const dataLive = await resLive.json();
+    assert.ok(dataLive.message.includes("Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'"));
+  });
+
+  test("Finding B (Revocation): Stale community member with cancelled registration is BLOCKED from channel access", async () => {
+    // user-stale is present in mockCommunity.members, but their registration was cancelled
+    const res = await fetch(`${baseUrl}/api/community/messages/msg-1/react`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-stale"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ emoji: "👍" }),
+    });
+    assert.strictEqual(res.status, 403);
+    const data = await res.json();
+    assert.ok(
+      data.message.includes("Active confirmed registration is required") ||
+      data.message.includes("stale") ||
+      data.message.includes("Forbidden")
+    );
+  });
+
+  test("Finding C (Draft Enforced First): Draft event blocks existing community member", async () => {
+    const { verifyCommunityChannelAccess } = require("../socket");
+    const check = await verifyCommunityChannelAccess(
+      "comm-draft-102",
+      "general",
+      mockUsers["user-registered"]
+    );
+    assert.strictEqual(check.allowed, false);
+    assert.strictEqual(check.status, 403);
+    assert.ok(check.reason.includes("Draft events are not accessible"));
   });
 });

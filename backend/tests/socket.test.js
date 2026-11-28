@@ -14,6 +14,8 @@ const {
   verifyEventOwnership,
   verifyEventAccess,
   verifyCommunityChannelAccess,
+  revokeRegistrationAccess,
+  revokeShortlistAccess,
 } = require("../socket/index");
 
 describe("Socket.IO Authorization, Handshake & Room Security Integration Tests", () => {
@@ -211,6 +213,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
   const originalUserFindById = User.findById;
   const originalEventFindById = Event.findById;
   const originalCommunityFindById = Community.findById;
+  const originalCommunityFindOne = Community.findOne;
   const originalRegistrationFindOne = Registration.findOne;
   const originalSubmissionFindOne = Submission.findOne;
 
@@ -218,6 +221,16 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
     Event.findById = (id) => makeQuery(mockEvents[id?.toString()] || null);
     Community.findById = (id) => makeQuery(mockCommunities[id?.toString()] || null);
+    Community.findOne = (query) => {
+      if (query && query.event) {
+        const evId = query.event.toString();
+        const match = Object.values(mockCommunities).find(
+          (c) => c.event && (c.event._id === evId || c.event === evId)
+        );
+        return makeQuery(match || null);
+      }
+      return makeQuery(null);
+    };
     Registration.findOne = (filter) => {
       const match = mockRegistrations.find((r) => {
         if (filter.event && filter.event.toString() !== r.event.toString()) return false;
@@ -269,6 +282,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     User.findById = originalUserFindById;
     Event.findById = originalEventFindById;
     Community.findById = originalCommunityFindById;
+    Community.findOne = originalCommunityFindOne;
     Registration.findOne = originalRegistrationFindOne;
     Submission.findOne = originalSubmissionFindOne;
 
@@ -792,6 +806,113 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
           organizer.emit("timer_control", { eventId: "event-public", action: "start" });
           setTimeout(() => organizer.disconnect(), 100);
         });
+      });
+    });
+  });
+  // =========================================================================
+  // SECTION 6: Phase 1.2 Revocation & Audience Validation Integration Tests
+  // =========================================================================
+  test("announcement_push: REJECTS unsupported visibleTo values with socket_error", (t, done) => {
+    const orgToken = generateToken("user-organizer", "organizer");
+    const client = createClient({ token: orgToken });
+
+    client.on("connect", () => {
+      client.on("socket_error", (err) => {
+        assert.ok(err.message.includes("Invalid audience"));
+        client.disconnect();
+        done();
+      });
+
+      client.emit("announcement_push", {
+        eventId: "event-public",
+        title: "Invalid Audience Socket Push",
+        visibleTo: "nonexistent_audience",
+      });
+    });
+  });
+
+  test("revokeRegistrationAccess: revokes socket rooms and emits access_revoked", (t, done) => {
+    const partToken = generateToken("user-participant", "participant");
+    const client = createClient({ token: partToken });
+
+    client.on("connect", () => {
+      client.emit("join_event", "event-public", () => {
+        // Now listen for access_revoked
+        client.on("access_revoked", (payload) => {
+          assert.strictEqual(payload.eventId, "event-public");
+          assert.strictEqual(payload.reason, "registration_revoked");
+
+          // Verify that client does NOT receive registered announcements after revocation
+          let receivedUnintended = false;
+          client.on("announcement_live", () => {
+            receivedUnintended = true;
+          });
+
+          // Organizer broadcasts registered announcement
+          const orgToken = generateToken("user-organizer", "organizer");
+          const organizer = createClient({ token: orgToken });
+          organizer.on("connect", () => {
+            organizer.emit("announcement_push", {
+              eventId: "event-public",
+              title: "Registered Only Announcement",
+              body: "Should not reach revoked client",
+              visibleTo: "registered",
+            });
+
+            setTimeout(() => {
+              assert.strictEqual(receivedUnintended, false);
+              organizer.disconnect();
+              client.disconnect();
+              done();
+            }, 150);
+          });
+        });
+
+        // Trigger revocation
+        setTimeout(() => {
+          revokeRegistrationAccess("event-public", "user-participant");
+        }, 50);
+      });
+    });
+  });
+
+  test("revokeShortlistAccess: revokes shortlisted room and emits access_revoked", (t, done) => {
+    const shortToken = generateToken("user-shortlisted", "participant");
+    const client = createClient({ token: shortToken });
+
+    client.on("connect", () => {
+      client.emit("join_event", "event-public", () => {
+        client.on("access_revoked", (payload) => {
+          assert.strictEqual(payload.eventId, "event-public");
+          assert.strictEqual(payload.reason, "shortlist_revoked");
+
+          let receivedUnintended = false;
+          client.on("announcement_live", () => {
+            receivedUnintended = true;
+          });
+
+          const orgToken = generateToken("user-organizer", "organizer");
+          const organizer = createClient({ token: orgToken });
+          organizer.on("connect", () => {
+            organizer.emit("announcement_push", {
+              eventId: "event-public",
+              title: "Finalist Only Announcement",
+              body: "Should not reach revoked finalist",
+              visibleTo: "shortlisted",
+            });
+
+            setTimeout(() => {
+              assert.strictEqual(receivedUnintended, false);
+              organizer.disconnect();
+              client.disconnect();
+              done();
+            }, 150);
+          });
+        });
+
+        setTimeout(() => {
+          revokeShortlistAccess("event-public", "user-shortlisted");
+        }, 50);
       });
     });
   });

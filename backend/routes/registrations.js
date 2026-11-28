@@ -283,6 +283,19 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       registration.status = "cancelled";
       await registration.save();
 
+      // Revoke real-time socket authorization for cancelled registration
+      try {
+        const { revokeRegistrationAccess } = require("../socket");
+        if (typeof revokeRegistrationAccess === "function") {
+          revokeRegistrationAccess(registration.event, registration.participant);
+          if (member.user) {
+            revokeRegistrationAccess(registration.event, member.user);
+          }
+        }
+      } catch (revErr) {
+        console.error("Socket revocation error on decline:", revErr);
+      }
+
       // Notify Leader
       try {
         await emailService.sendDeclineNotificationEmail(
@@ -369,6 +382,23 @@ router.delete(
 
       registration.status = "cancelled";
       await registration.save();
+
+      // Revoke real-time socket authorization for cancelled registration
+      try {
+        const { revokeRegistrationAccess } = require("../socket");
+        if (typeof revokeRegistrationAccess === "function") {
+          revokeRegistrationAccess(registration.event, req.user.id);
+          if (Array.isArray(registration.teamMembers)) {
+            for (const m of registration.teamMembers) {
+              if (m.user) {
+                revokeRegistrationAccess(registration.event, m.user);
+              }
+            }
+          }
+        }
+      } catch (revErr) {
+        console.error("Socket revocation error on cancel:", revErr);
+      }
 
       res.status(200).json({
         success: true,
