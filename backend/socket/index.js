@@ -4,6 +4,7 @@ const User = require("../models/User");
 const Event = require("../models/Event");
 const Community = require("../models/Community");
 const Registration = require("../models/Registration");
+const Submission = require("../models/Submission");
 
 let io = null;
 
@@ -26,13 +27,12 @@ const verifyEventOwnership = async (eventId, user) => {
 };
 
 /**
- * Validates whether a user (or guest) is authorized to access an event room.
- * - System administrators and event organizers always have full access.
- * - Assigned judges have access.
- * - Registered participants have access.
- * - For published/ongoing/completed public events, guest/public viewers have read-only access.
- * - Draft events are strictly restricted to organizers and administrators.
- * - Private events strictly require authorization (admin, organizer, judge, or registered participant).
+ * Validates whether a user (or guest) is authorized to access an event room
+ * and determines their eligible announcement delivery audience tiers.
+ * - Draft events: strictly restricted to organizers and administrators.
+ * - Cancelled events: blocked for public guests; organizers and confirmed attendees can view status.
+ * - Private events: strictly require authorization (admin, organizer, judge, or registered participant).
+ * - Public events (published/ongoing/completed): public guests and viewers have read-only access.
  */
 const verifyEventAccess = async (eventId, user) => {
   if (!eventId) {
@@ -48,7 +48,7 @@ const verifyEventAccess = async (eventId, user) => {
       return { allowed: false, reason: "Event not found." };
     }
 
-    // Draft events can only be viewed by organizer or admin
+    // Status Rule: Draft events can only be viewed by organizer or admin
     if (event.status === "draft") {
       if (
         user &&
@@ -56,14 +56,70 @@ const verifyEventAccess = async (eventId, user) => {
           (event.organizer &&
             event.organizer.toString() === user._id.toString()))
       ) {
-        return { allowed: true, role: user.role === "admin" ? "admin" : "organizer", event };
+        return {
+          allowed: true,
+          role: user.role === "admin" ? "admin" : "organizer",
+          event,
+          audiences: ["all", "registered", "shortlisted"],
+        };
       }
       return { allowed: false, reason: "Draft events are not accessible." };
     }
 
+    // Status Rule: Cancelled events are not accessible to public guests
+    if (event.status === "cancelled") {
+      if (!user) {
+        return {
+          allowed: false,
+          reason: "Cancelled events are not accessible to public guests.",
+        };
+      }
+
+      // Admin or event organizer access
+      if (
+        user.role === "admin" ||
+        (event.organizer && event.organizer.toString() === user._id.toString())
+      ) {
+        return {
+          allowed: true,
+          role: user.role === "admin" ? "admin" : "organizer",
+          event,
+          audiences: ["all", "registered", "shortlisted"],
+        };
+      }
+
+      // Check if user was registered prior to cancellation
+      const registration = await Registration.findOne({
+        event: event._id,
+        $or: [
+          { participant: user._id },
+          { "teamMembers.user": user._id },
+          { "teamMembers.email": user.email?.toLowerCase() },
+        ],
+        status: { $in: ["registered", "cancelled"] },
+      });
+
+      if (registration) {
+        return {
+          allowed: true,
+          role: "participant",
+          event,
+          registration,
+          audiences: ["all", "registered"],
+        };
+      }
+
+      return { allowed: false, reason: "This event has been cancelled." };
+    }
+
     // System administrator access
     if (user && user.role === "admin") {
-      return { allowed: true, role: "admin", event };
+      return {
+        allowed: true,
+        role: "admin",
+        event,
+        audiences: ["all", "registered", "shortlisted"],
+      };
     }
 
     // Event organizer access
@@ -72,7 +128,12 @@ const verifyEventAccess = async (eventId, user) => {
       event.organizer &&
       event.organizer.toString() === user._id.toString()
     ) {
-      return { allowed: true, role: "organizer", event };
+      return {
+        allowed: true,
+        role: "organizer",
+        event,
+        audiences: ["all", "registered", "shortlisted"],
+      };
     }
 
     // Assigned judge panel access
@@ -87,7 +148,12 @@ const verifyEventAccess = async (eventId, user) => {
             j.email.toLowerCase() === user.email.toLowerCase())
       )
     ) {
-      return { allowed: true, role: "judge", event };
+      return {
+        allowed: true,
+        role: "judge",
+        event,
+        audiences: ["all", "registered", "shortlisted"],
+      };
     }
 
     // Registered participant access
@@ -103,7 +169,37 @@ const verifyEventAccess = async (eventId, user) => {
       });
 
       if (registration) {
-        return { allowed: true, role: "participant", event, registration };
+        // Check if participant is shortlisted
+        const shortlisted = await Submission.findOne({
+          event: event._id,
+          $and: [
+            {
+              $or: [
+                { participant: user._id },
+                { "teamMembers.email": user.email?.toLowerCase() },
+              ],
+            },
+            {
+              $or: [
+                { shortlistStatus: "shortlisted" },
+                { status: { $in: ["shortlisted", "winner"] } },
+              ],
+            },
+          ],
+        });
+
+        const audiences = shortlisted
+          ? ["all", "registered", "shortlisted"]
+          : ["all", "registered"];
+
+        return {
+          allowed: true,
+          role: "participant",
+          event,
+          registration,
+          isShortlisted: !!shortlisted,
+          audiences,
+        };
       }
     }
 
@@ -114,6 +210,7 @@ const verifyEventAccess = async (eventId, user) => {
         role: user ? "viewer" : "guest",
         event,
         isPublicView: true,
+        audiences: ["all"],
       };
     }
 
@@ -163,6 +260,15 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 
     if (!community) {
       return { allowed: false, status: 404, reason: "Community not found." };
+    }
+
+    // Event status validation
+    if (community.event && community.event.status === "cancelled") {
+      return {
+        allowed: false,
+        status: 403,
+        reason: "Forbidden: This event has been cancelled.",
+      };
     }
 
     // Verify channel exists in this community
@@ -353,11 +459,15 @@ const initSocket = (httpServer) => {
   });
 
   io.on("connection", (socket) => {
+    // Track authorized subscriptions per socket instance for state binding and cleanup
+    socket.authorizedChannels = new Set();
+    socket.subscribedEvents = new Set();
+
     console.log(
       `[Socket.io] Client connected: ${socket.id} (Authenticated: ${!!socket.user}, Role: ${socket.user?.role || "guest"})`
     );
 
-    // Join Event Room (for live timer, announcements, submission updates)
+    // Join Event Room (Subscribes to live timer and audience-separated announcement tiers)
     socket.on("join_event", async (data, callback) => {
       try {
         const eventId =
@@ -378,12 +488,33 @@ const initSocket = (httpServer) => {
           return;
         }
 
+        // Always join general event room for live timers & public broadcasts
         socket.join(`event_${eventId}`);
+        socket.subscribedEvents.add(eventId);
+
+        // Audience-separated rooms: public, registered, shortlisted
+        const audiences = access.audiences || ["all"];
+        if (audiences.includes("all")) {
+          socket.join(`event_${eventId}_public`);
+        }
+        if (audiences.includes("registered")) {
+          socket.join(`event_${eventId}_registered`);
+        }
+        if (audiences.includes("shortlisted")) {
+          socket.join(`event_${eventId}_shortlisted`);
+        }
+
         console.log(
-          `[Socket.io] Socket ${socket.id} joined event_${eventId} (Access: ${access.role})`
+          `[Socket.io] Socket ${socket.id} joined event_${eventId} (Audiences: ${audiences.join(",")})`
         );
+
         if (typeof callback === "function") {
-          callback({ success: true, eventId, role: access.role });
+          callback({
+            success: true,
+            eventId,
+            role: access.role,
+            audiences,
+          });
         }
       } catch (err) {
         console.error("[Socket.io] join_event error:", err);
@@ -401,6 +532,10 @@ const initSocket = (httpServer) => {
         typeof data === "object" && data !== null ? data.eventId : data;
       if (eventId && typeof eventId === "string" && eventId.length <= 64) {
         socket.leave(`event_${eventId}`);
+        socket.leave(`event_${eventId}_public`);
+        socket.leave(`event_${eventId}_registered`);
+        socket.leave(`event_${eventId}_shortlisted`);
+        socket.subscribedEvents.delete(eventId);
       }
     });
 
@@ -449,6 +584,9 @@ const initSocket = (httpServer) => {
         socket.join(roomName);
         socket.join(`community_${communityId}`);
 
+        // Bind verified channel room to socket authorization state
+        socket.authorizedChannels.add(roomName);
+
         console.log(
           `[Socket.io] Socket ${socket.id} (${socket.user?.name}) joined ${roomName}`
         );
@@ -485,20 +623,34 @@ const initSocket = (httpServer) => {
       }
 
       if (communityId && channelId) {
-        socket.leave(`channel_${communityId}_${channelId}`);
+        const roomName = `channel_${communityId}_${channelId}`;
+        socket.leave(roomName);
+        socket.authorizedChannels.delete(roomName);
       }
     });
 
-    // Real-Time Typing Indicators (Scoped to authenticated users and specific channel)
+    // Real-Time Typing Indicators (Strictly verified against joined channel rooms & server identity)
     socket.on("typing", (data) => {
-      if (!socket.user || !data?.channelId) return;
+      if (!socket.user || socket.isGuest) return;
+      if (!data || typeof data !== "object") return;
 
-      const targetRoom = data.channelId.startsWith("channel_")
-        ? data.channelId
-        : `channel_${data.channelId}`;
+      const rawChannelId = typeof data.channelId === "string" ? data.channelId.trim() : "";
+      if (!rawChannelId || rawChannelId.length > 128) return;
 
+      const targetRoom = rawChannelId.startsWith("channel_")
+        ? rawChannelId
+        : `channel_${rawChannelId}`;
+
+      // Server-side verification: user must have joined the channel
+      if (!socket.authorizedChannels || !socket.authorizedChannels.has(targetRoom)) {
+        return socket.emit("socket_error", {
+          message: "Forbidden: You cannot emit typing indicators to a channel you have not joined.",
+        });
+      }
+
+      // Broadcast to channel room using authenticated server-side identity (never client-supplied user data)
       socket.to(targetRoom).emit("user_typing", {
-        channelId: data.channelId,
+        channelId: rawChannelId,
         user: {
           _id: socket.user._id,
           name: socket.user.name,
@@ -507,14 +659,22 @@ const initSocket = (httpServer) => {
     });
 
     socket.on("stop_typing", (data) => {
-      if (!socket.user || !data?.channelId) return;
+      if (!socket.user || socket.isGuest) return;
+      if (!data || typeof data !== "object") return;
 
-      const targetRoom = data.channelId.startsWith("channel_")
-        ? data.channelId
-        : `channel_${data.channelId}`;
+      const rawChannelId = typeof data.channelId === "string" ? data.channelId.trim() : "";
+      if (!rawChannelId || rawChannelId.length > 128) return;
+
+      const targetRoom = rawChannelId.startsWith("channel_")
+        ? rawChannelId
+        : `channel_${rawChannelId}`;
+
+      if (!socket.authorizedChannels || !socket.authorizedChannels.has(targetRoom)) {
+        return;
+      }
 
       socket.to(targetRoom).emit("user_stop_typing", {
-        channelId: data.channelId,
+        channelId: rawChannelId,
         user: {
           _id: socket.user._id,
           name: socket.user.name,
@@ -548,7 +708,7 @@ const initSocket = (httpServer) => {
       socket.to(`event_${data.eventId}`).emit("timer_sync", data);
     });
 
-    // Push Announcements Live (Resource-level authorization: event organizer or administrator)
+    // Push Announcements Live (Resource-level authorization, status checks, audience separation, author spoofing prevention)
     socket.on("announcement_push", async (data) => {
       if (!socket.user || !["organizer", "admin"].includes(socket.user.role)) {
         return socket.emit("socket_error", {
@@ -571,26 +731,46 @@ const initSocket = (httpServer) => {
         });
       }
 
-      // Sanitize data before broadcast to prevent PII leakage
+      const event = await Event.findById(data.eventId).select("status");
+      if (!event) {
+        return socket.emit("socket_error", { message: "Event not found." });
+      }
+
+      if (event.status === "cancelled") {
+        return socket.emit("socket_error", {
+          message: "Cannot broadcast announcements for a cancelled event.",
+        });
+      }
+
+      // Prevent author spoofing: bind author strictly to authenticated server-side socket user
       const sanitized = {
         ...data,
-        author: data.author
-          ? {
-              _id: data.author._id || socket.user._id,
-              name: data.author.name || socket.user.name,
-              role: data.author.role || socket.user.role,
-            }
-          : {
-              _id: socket.user._id,
-              name: socket.user.name,
-              role: socket.user.role,
-            },
+        author: {
+          _id: socket.user._id,
+          name: socket.user.name,
+          role: socket.user.role,
+        },
       };
 
-      socket.to(`event_${data.eventId}`).emit("announcement_live", sanitized);
+      // Direct broadcast to the appropriate audience room tier
+      const targetRoom =
+        data.visibleTo === "registered"
+          ? `event_${data.eventId}_registered`
+          : data.visibleTo === "shortlisted"
+          ? `event_${data.eventId}_shortlisted`
+          : `event_${data.eventId}_public`;
+
+      socket.to(targetRoom).emit("announcement_live", sanitized);
     });
 
     socket.on("disconnect", () => {
+      // Clean up authorized channel subscriptions on disconnect
+      if (socket.authorizedChannels) {
+        socket.authorizedChannels.clear();
+      }
+      if (socket.subscribedEvents) {
+        socket.subscribedEvents.clear();
+      }
       console.log(`[Socket.io] Client disconnected: ${socket.id}`);
     });
   });

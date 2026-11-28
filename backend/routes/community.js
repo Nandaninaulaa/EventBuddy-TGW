@@ -52,6 +52,21 @@ const verifyCommunityEventAccess = async (event, user) => {
     };
   }
 
+  // Cancelled event protection
+  if (event.status === "cancelled") {
+    if (
+      user.role === "admin" ||
+      (event.organizer && event.organizer.toString() === user._id.toString())
+    ) {
+      return { allowed: true, role: user.role === "admin" ? "admin" : "organizer" };
+    }
+    return {
+      allowed: false,
+      status: 403,
+      message: "Forbidden: This event has been cancelled.",
+    };
+  }
+
   // Admin override
   if (user.role === "admin") {
     return { allowed: true, role: "admin" };
@@ -265,7 +280,8 @@ router.post(
           );
           io.to(`community_${communityId}`).emit("community_activity", {
             channelId,
-            message,
+            activityType: "new_message",
+            createdAt: message.createdAt,
           });
         }
       } catch (sErr) {

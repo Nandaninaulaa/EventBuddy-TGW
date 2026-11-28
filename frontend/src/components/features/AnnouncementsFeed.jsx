@@ -10,6 +10,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [priority, setPriority] = useState('normal');
+  const [visibleTo, setVisibleTo] = useState('registered');
   const [isPinned, setIsPinned] = useState(false);
   const [sendEmail, setSendEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -53,6 +54,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
         title,
         body,
         priority,
+        visibleTo,
         isPinned,
         sendEmail
       });
@@ -63,6 +65,7 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
       setTitle('');
       setBody('');
       setPriority('normal');
+      setVisibleTo('registered');
       setIsPinned(false);
       setSendEmail(false);
       
@@ -130,10 +133,22 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                   className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-300 text-sm focus:outline-none focus:border-indigo-500"
+                  title="Priority Level"
                 >
-                  <option value="normal">Normal</option>
+                  <option value="normal">Normal Priority</option>
                   <option value="important">Important</option>
                   <option value="urgent">Urgent</option>
+                </select>
+
+                <select
+                  value={visibleTo}
+                  onChange={(e) => setVisibleTo(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-slate-300 text-sm focus:outline-none focus:border-indigo-500"
+                  title="Target Audience"
+                >
+                  <option value="all">Audience: Everyone (Public)</option>
+                  <option value="registered">Audience: Registered Attendees</option>
+                  <option value="shortlisted">Audience: Shortlisted Finalists</option>
                 </select>
                 
                 <label className="flex items-center gap-2 cursor-pointer">
@@ -197,6 +212,17 @@ const AnnouncementsFeed = ({ eventId, isOrganizer }) => {
                       </span>
                     )}
                     
+                    {announcement.visibleTo === "shortlisted" && (
+                      <span className="px-2 py-0.5 rounded text-xs font-medium bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                        Shortlisted
+                      </span>
+                    )}
+                    {announcement.visibleTo === "registered" && (
+                      <span className="px-2 py-0.5 rounded text-xs font-medium bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                        Registered
+                      </span>
+                    )}
+
                     <span className={`px-2 py-0.5 rounded text-xs font-medium border capitalize ${getPriorityColor(announcement.priority)}`}>
                       {announcement.priority}
                     </span>

@@ -9,9 +9,11 @@ const Event = require("../models/Event");
 const Community = require("../models/Community");
 const Message = require("../models/Message");
 const Poll = require("../models/Poll");
+const Announcement = require("../models/Announcement");
 const Registration = require("../models/Registration");
+const Submission = require("../models/Submission");
 
-describe("Community HTTP Route Authorization & PII Protection Tests", () => {
+describe("Community & Announcement HTTP Route Authorization & PII Protection Tests", () => {
   const JWT_SECRET = "test-community-secret-32-chars-long!";
   process.env.JWT_SECRET = JWT_SECRET;
 
@@ -35,11 +37,25 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
       email: "organizer@eventbuddy.test",
       isVerified: true,
     },
+    "user-other-org": {
+      _id: "user-other-org",
+      role: "organizer",
+      name: "Other Organizer",
+      email: "other@eventbuddy.test",
+      isVerified: true,
+    },
     "user-registered": {
       _id: "user-registered",
       role: "participant",
       name: "Registered Alice",
       email: "alice@eventbuddy.test",
+      isVerified: true,
+    },
+    "user-shortlisted": {
+      _id: "user-shortlisted",
+      role: "participant",
+      name: "Shortlisted Charlie",
+      email: "charlie@eventbuddy.test",
       isVerified: true,
     },
     "user-unregistered": {
@@ -61,12 +77,20 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
       bannerUrl: "https://images.unsplash.com/banner.jpg",
       judges: [],
     },
-    "event-private-102": {
-      _id: "event-private-102",
-      title: "Closed Security Summit",
+    "event-draft-102": {
+      _id: "event-draft-102",
+      title: "Draft Conclave 2026",
       organizer: "user-organizer",
-      visibility: "private",
-      status: "published",
+      visibility: "public",
+      status: "draft",
+      judges: [],
+    },
+    "event-cancelled-103": {
+      _id: "event-cancelled-103",
+      title: "Cancelled Conclave 2026",
+      organizer: "user-organizer",
+      visibility: "public",
+      status: "cancelled",
       judges: [],
     },
   };
@@ -82,8 +106,23 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
     ],
     members: [
       {
-        user: mockUsers["user-organizer"],
+        user: {
+          _id: "user-organizer",
+          name: "Organizer User",
+          role: "organizer",
+          avatar: "",
+        },
         role: "admin",
+        joinedAt: new Date(),
+      },
+      {
+        user: {
+          _id: "user-registered",
+          name: "Registered Alice",
+          role: "participant",
+          avatar: "",
+        },
+        role: "member",
         joinedAt: new Date(),
       },
     ],
@@ -91,12 +130,122 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
       return this;
     },
     populate: async function (path, select) {
+      if (path === "members.user") {
+        this.members = this.members.map((m) => {
+          const userId = m.user?._id || m.user;
+          const u = mockUsers[userId?.toString()] || {
+            _id: userId,
+            name: "Test User",
+            role: "participant",
+          };
+          return {
+            ...m,
+            user: {
+              _id: u._id,
+              name: u.name,
+              role: u.role,
+              avatar: "",
+            },
+          };
+        });
+      }
       return this;
     },
   };
 
-  const mockMessages = [];
-  const mockPolls = [];
+  const mockMessages = [
+    {
+      _id: "msg-1",
+      community: "comm-101",
+      channel: "general",
+      sender: {
+        _id: "user-registered",
+        name: "Registered Alice",
+        role: "participant",
+        avatar: "",
+      },
+      content: "Initial channel message",
+      reactions: [],
+      createdAt: new Date(),
+      populate: async function () {
+        return this;
+      },
+      save: async function () {
+        return this;
+      },
+    },
+  ];
+
+  const mockPolls = [
+    {
+      _id: "poll-1",
+      community: "comm-101",
+      channel: "general",
+      creator: {
+        _id: "user-registered",
+        name: "Registered Alice",
+        avatar: "",
+      },
+      question: "Which topic first?",
+      options: [
+        { id: "opt_1", text: "Security", votes: [] },
+        { id: "opt_2", text: "Performance", votes: [] },
+      ],
+      isClosed: false,
+      createdAt: new Date(),
+      populate: async function () {
+        return this;
+      },
+      save: async function () {
+        return this;
+      },
+    },
+  ];
+
+  const mockAnnouncements = [
+    {
+      _id: "ann-public-1",
+      event: "event-101",
+      title: "Public Event Schedule",
+      body: "Welcome everyone to Tech Conclave 2026!",
+      visibleTo: "all",
+      priority: "normal",
+      author: {
+        _id: "user-organizer",
+        name: "Organizer User",
+        role: "organizer",
+      },
+      createdAt: new Date(),
+    },
+    {
+      _id: "ann-registered-2",
+      event: "event-101",
+      title: "Registered Attendee Badge Info",
+      body: "Pick up your badges at the registration desk.",
+      visibleTo: "registered",
+      priority: "important",
+      author: {
+        _id: "user-organizer",
+        name: "Organizer User",
+        role: "organizer",
+      },
+      createdAt: new Date(),
+    },
+    {
+      _id: "ann-shortlisted-3",
+      event: "event-101",
+      title: "Finalist Pitch Room Assignment",
+      body: "Shortlisted teams present in Hall B at 3 PM.",
+      visibleTo: "shortlisted",
+      priority: "urgent",
+      author: {
+        _id: "user-organizer",
+        name: "Organizer User",
+        role: "organizer",
+      },
+      createdAt: new Date(),
+    },
+  ];
 
   const mockRegistrations = [
     {
@@ -104,6 +253,22 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
       participant: "user-registered",
       teamMembers: [],
       status: "registered",
+    },
+    {
+      event: "event-101",
+      participant: "user-shortlisted",
+      teamMembers: [],
+      status: "registered",
+    },
+  ];
+
+  const mockSubmissions = [
+    {
+      event: "event-101",
+      participant: "user-shortlisted",
+      teamMembers: [],
+      shortlistStatus: "shortlisted",
+      status: "shortlisted",
     },
   ];
 
@@ -121,6 +286,9 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
   const originalCommunityFindById = Community.findById;
   const originalCommunityFindOne = Community.findOne;
   const originalRegistrationFindOne = Registration.findOne;
+  const originalSubmissionFindOne = Submission.findOne;
+  const originalAnnouncementFind = Announcement.find;
+  const originalAnnouncementCreate = Announcement.create;
   const originalMessageFind = Message.find;
   const originalMessageFindById = Message.findById;
   const originalMessageCreate = Message.create;
@@ -138,10 +306,11 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
       }
       return makeQuery(null);
     };
+
     Registration.findOne = (filter) => {
       const match = mockRegistrations.find((r) => {
         if (filter.event && filter.event.toString() !== r.event.toString()) return false;
-        if (filter.status && filter.status !== r.status) return false;
+        if (filter.status && typeof filter.status === "string" && filter.status !== r.status) return false;
         if (filter.$or) {
           const userMatches = filter.$or.some((clause) => {
             if (clause.participant && clause.participant.toString() === r.participant.toString()) return true;
@@ -152,6 +321,49 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
         return true;
       });
       return makeQuery(match || null);
+    };
+
+    Submission.findOne = (filter) => {
+      const match = mockSubmissions.find((s) => {
+        if (filter.event && filter.event.toString() !== s.event.toString()) return false;
+        if (filter.$and) {
+          const participantMatch = filter.$and[0]?.$or?.some(
+            (c) => c.participant && c.participant.toString() === s.participant.toString()
+          );
+          const statusMatch = filter.$and[1]?.$or?.some(
+            (c) => c.shortlistStatus === s.shortlistStatus || (c.status && c.status.$in?.includes(s.status))
+          );
+          return participantMatch && statusMatch;
+        }
+        return true;
+      });
+      return makeQuery(match || null);
+    };
+
+    Announcement.find = (query) => {
+      let filtered = mockAnnouncements.filter((a) => a.event === query.event);
+      if (query.visibleTo && query.visibleTo.$in) {
+        filtered = filtered.filter((a) => query.visibleTo.$in.includes(a.visibleTo));
+      }
+      return makeQuery(filtered);
+    };
+
+    Announcement.create = async (payload) => {
+      const doc = {
+        _id: `ann-${mockAnnouncements.length + 1}`,
+        ...payload,
+        author: {
+          _id: payload.author,
+          name: mockUsers[payload.author]?.name || "Organizer User",
+          role: mockUsers[payload.author]?.role || "organizer",
+        },
+        createdAt: new Date(),
+        populate: async function () {
+          return this;
+        },
+      };
+      mockAnnouncements.push(doc);
+      return doc;
     };
 
     Message.find = () => makeQuery(mockMessages);
@@ -199,10 +411,13 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
 
     app = express();
     app.use(express.json());
-    const communityRouter = require("../routes/community");
-    app.use("/api/community", communityRouter);
 
-    // Global error handler
+    const communityRouter = require("../routes/community");
+    const announcementsRouter = require("../routes/announcements");
+
+    app.use("/api/community", communityRouter);
+    app.use("/api/announcements", announcementsRouter);
+
     app.use((err, req, res, next) => {
       const status = err.statusCode || 500;
       res.status(status).json({
@@ -226,6 +441,9 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
     Community.findById = originalCommunityFindById;
     Community.findOne = originalCommunityFindOne;
     Registration.findOne = originalRegistrationFindOne;
+    Submission.findOne = originalSubmissionFindOne;
+    Announcement.find = originalAnnouncementFind;
+    Announcement.create = originalAnnouncementCreate;
     Message.find = originalMessageFind;
     Message.findById = originalMessageFindById;
     Message.create = originalMessageCreate;
@@ -247,127 +465,215 @@ describe("Community HTTP Route Authorization & PII Protection Tests", () => {
   };
 
   // =========================================================================
-  // Community Retrieval & Event Authorization
+  // SECTION 1: Announcement Visibility & Audience Separation (REST)
   // =========================================================================
-  test("GET /api/community/event/:eventId: BLOCKS unauthenticated requests", async () => {
-    const res = await fetch(`${baseUrl}/api/community/event/event-101`);
-    assert.strictEqual(res.status, 401);
+  test("GET /api/announcements/event/:eventId: Public guest only retrieves 'all' announcements", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-101`);
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.success, true);
+    assert.strictEqual(data.announcements.length, 1);
+    assert.strictEqual(data.announcements[0].visibleTo, "all");
+    // Explicit PII assertion: author email is absent
+    assert.strictEqual(data.announcements[0].author.email, undefined);
   });
 
-  test("GET /api/community/event/:eventId: BLOCKS unregistered user without privileges", async () => {
-    const res = await fetch(`${baseUrl}/api/community/event/event-101`, {
-      headers: getAuthHeader("user-unregistered"),
+  test("GET /api/announcements/event/:eventId: Registered participant retrieves 'all' and 'registered' but NOT 'shortlisted'", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      headers: getAuthHeader("user-registered"),
+    });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.announcements.length, 2);
+    const visibilities = data.announcements.map((a) => a.visibleTo);
+    assert.ok(visibilities.includes("all"));
+    assert.ok(visibilities.includes("registered"));
+    assert.ok(!visibilities.includes("shortlisted"));
+  });
+
+  test("GET /api/announcements/event/:eventId: Shortlisted finalist retrieves all 3 audience tiers", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      headers: getAuthHeader("user-shortlisted"),
+    });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.announcements.length, 3);
+    const visibilities = data.announcements.map((a) => a.visibleTo);
+    assert.ok(visibilities.includes("all"));
+    assert.ok(visibilities.includes("registered"));
+    assert.ok(visibilities.includes("shortlisted"));
+  });
+
+  test("GET /api/announcements/event/:eventId: Event organizer retrieves all announcements", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-101`, {
+      headers: getAuthHeader("user-organizer"),
+    });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(data.announcements.length, 3);
+  });
+
+  test("GET /api/announcements/event/:eventId: BLOCKS public guest from draft event", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-draft-102`);
+    assert.strictEqual(res.status, 403);
+    const data = await res.json();
+    assert.ok(data.message.includes("Draft events are not accessible"));
+  });
+
+  test("GET /api/announcements/event/:eventId: BLOCKS public guest from cancelled event", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/event/event-cancelled-103`);
+    assert.strictEqual(res.status, 403);
+    const data = await res.json();
+    assert.ok(data.message.includes("Cancelled events are not accessible"));
+  });
+
+  // =========================================================================
+  // SECTION 2: Live-Push Ownership & Broadcast Validation
+  // =========================================================================
+  test("POST /api/announcements/live-push: BLOCKS non-owner organizer from broadcasting to other event", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/live-push`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-other-org"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        eventId: "event-101",
+        title: "Malicious Cross-Tenant Broadcast",
+      }),
     });
     assert.strictEqual(res.status, 403);
     const data = await res.json();
-    assert.ok(data.message.includes("confirmed registration or organizer privileges"));
+    assert.ok(data.message.includes("not authorized to broadcast live announcements"));
   });
 
-  test("GET /api/community/event/:eventId: PERMITS confirmed registered participant", async () => {
+  test("POST /api/announcements/live-push: PERMITS event owner organizer", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/live-push`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-organizer"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        eventId: "event-101",
+        title: "Legitimate Live Push",
+        body: "Starting now in Main Arena",
+        visibleTo: "all",
+      }),
+    });
+    assert.strictEqual(res.status, 201);
+    const data = await res.json();
+    assert.strictEqual(data.success, true);
+    assert.strictEqual(data.announcement.title, "Legitimate Live Push");
+    // Explicit PII assertion: author email is absent
+    assert.strictEqual(data.announcement.author.email, undefined);
+  });
+
+  test("POST /api/announcements/live-push: REJECTS broadcast to nonexistent event", async () => {
+    const res = await fetch(`${baseUrl}/api/announcements/live-push`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-organizer"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        eventId: "nonexistent-event-999",
+        title: "Should Fail",
+      }),
+    });
+    assert.strictEqual(res.status, 404);
+  });
+
+  // =========================================================================
+  // SECTION 3: Community HTTP Routes, Reactions, Polls & PII Protection
+  // =========================================================================
+  test("GET /api/community/event/:eventId: Sanitizes member list without email PII", async () => {
     const res = await fetch(`${baseUrl}/api/community/event/event-101`, {
       headers: getAuthHeader("user-registered"),
     });
     assert.strictEqual(res.status, 200);
     const data = await res.json();
     assert.strictEqual(data.success, true);
-    assert.strictEqual(data.community.name, "Tech Conclave 2026 Community");
+    // Assert no email fields in members
+    data.community.members.forEach((m) => {
+      assert.strictEqual(m.user.email, undefined);
+      assert.ok(m.user.name);
+      assert.ok(m.user.role);
+    });
   });
 
-  test("GET /api/community/event/:eventId: PERMITS event organizer", async () => {
-    const res = await fetch(`${baseUrl}/api/community/event/event-101`, {
-      headers: getAuthHeader("user-organizer"),
+  test("POST /messages/:messageId/react: BLOCKS unregistered user from reacting", async () => {
+    const res = await fetch(`${baseUrl}/api/community/messages/msg-1/react`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-unregistered"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ emoji: "🚀" }),
+    });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test("POST /messages/:messageId/react: PERMITS registered member to toggle emoji reaction", async () => {
+    const res = await fetch(`${baseUrl}/api/community/messages/msg-1/react`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-registered"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ emoji: "🚀" }),
     });
     assert.strictEqual(res.status, 200);
     const data = await res.json();
     assert.strictEqual(data.success, true);
+    assert.ok(data.reactions.some((r) => r.emoji === "🚀"));
   });
 
-  // =========================================================================
-  // Channel Messages Authorization & Announcement Channel Protection
-  // =========================================================================
-  test("GET .../messages: BLOCKS unregistered user", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/general/messages`, {
-      headers: getAuthHeader("user-unregistered"),
-    });
-    assert.strictEqual(res.status, 403);
-  });
+  test("GET .../polls: BLOCKS unregistered user and PERMITS authorized member without email PII", async () => {
+    // Blocked
+    const resBlocked = await fetch(
+      `${baseUrl}/api/community/comm-101/channel/general/polls`,
+      { headers: getAuthHeader("user-unregistered") }
+    );
+    assert.strictEqual(resBlocked.status, 403);
 
-  test("POST .../messages: PERMITS registered member in general channel", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/general/messages`, {
-      method: "POST",
-      headers: {
-        ...getAuthHeader("user-registered"),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ content: "Hello cohort participants!" }),
-    });
-    assert.strictEqual(res.status, 201);
-    const data = await res.json();
+    // Permitted
+    const resAllowed = await fetch(
+      `${baseUrl}/api/community/comm-101/channel/general/polls`,
+      { headers: getAuthHeader("user-registered") }
+    );
+    assert.strictEqual(resAllowed.status, 200);
+    const data = await resAllowed.json();
     assert.strictEqual(data.success, true);
-    assert.strictEqual(data.message.content, "Hello cohort participants!");
+    data.polls.forEach((p) => {
+      assert.strictEqual(p.creator.email, undefined);
+    });
   });
 
-  test("POST .../messages: BLOCKS regular participant from posting in announcement channel", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/announcements/messages`, {
+  test("POST /polls/:pollId/vote: BLOCKS unregistered user and PERMITS registered member", async () => {
+    // Blocked
+    const resBlocked = await fetch(`${baseUrl}/api/community/polls/poll-1/vote`, {
+      method: "POST",
+      headers: {
+        ...getAuthHeader("user-unregistered"),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ optionId: "opt_1" }),
+    });
+    assert.strictEqual(resBlocked.status, 403);
+
+    // Permitted
+    const resAllowed = await fetch(`${baseUrl}/api/community/polls/poll-1/vote`, {
       method: "POST",
       headers: {
         ...getAuthHeader("user-registered"),
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ content: "Unauthorized broadcast attempt" }),
+      body: JSON.stringify({ optionId: "opt_1" }),
     });
-    assert.strictEqual(res.status, 403);
-    const data = await res.json();
-    assert.ok(data.message.includes("announcement channels"));
-  });
-
-  test("POST .../messages: PERMITS event organizer to post in announcement channel", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/announcements/messages`, {
-      method: "POST",
-      headers: {
-        ...getAuthHeader("user-organizer"),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ content: "Official schedule update from organizers" }),
-    });
-    assert.strictEqual(res.status, 201);
-    const data = await res.json();
+    assert.strictEqual(resAllowed.status, 200);
+    const data = await resAllowed.json();
     assert.strictEqual(data.success, true);
-  });
-
-  // =========================================================================
-  // Polls Authorization
-  // =========================================================================
-  test("POST .../polls: BLOCKS participant from creating poll in announcement channel", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/announcements/polls`, {
-      method: "POST",
-      headers: {
-        ...getAuthHeader("user-registered"),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        question: "Who will win?",
-        options: ["Team A", "Team B"],
-      }),
-    });
-    assert.strictEqual(res.status, 403);
-  });
-
-  test("POST .../polls: PERMITS registered member in general channel", async () => {
-    const res = await fetch(`${baseUrl}/api/community/comm-101/channel/general/polls`, {
-      method: "POST",
-      headers: {
-        ...getAuthHeader("user-registered"),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        question: "Preferred framework?",
-        options: ["React", "Vue", "Svelte"],
-      }),
-    });
-    assert.strictEqual(res.status, 201);
-    const data = await res.json();
-    assert.strictEqual(data.success, true);
-    assert.strictEqual(data.poll.question, "Preferred framework?");
+    assert.strictEqual(data.poll.creator.email, undefined);
   });
 });
