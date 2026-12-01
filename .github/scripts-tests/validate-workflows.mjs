@@ -4,6 +4,14 @@ import { execSync } from 'node:child_process';
 
 const WORKFLOWS_DIR = '.github/workflows';
 
+function hasCheckoutWithRef(content, expectedRefPattern) {
+  const checkoutRegex = new RegExp(
+    `uses:\\s*actions\\/checkout@[0-9a-f]{40}(?:\\s*#[^\\r\\n]*)?\\r?\\n\\s+with:\\s*\\r?\\n(?:\\s+(?!-\\s)(?!#)[a-zA-Z0-9_-]+:[^\\r\\n]*\\r?\\n)*?\\s+ref:\\s*${expectedRefPattern.source}`,
+    'm'
+  );
+  return checkoutRegex.test(content);
+}
+
 function validateWorkflows() {
   const files = fs
     .readdirSync(WORKFLOWS_DIR)
@@ -89,10 +97,34 @@ function validateWorkflows() {
       hasErrors = true;
     }
     if (file === 'pull-request-summary.yml') {
-      if (!/ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/.test(content)) {
+      if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/)) {
         console.error('  ❌ pull-request-summary.yml must only check out the trusted default branch.');
         hasErrors = true;
       }
+    }
+    if (file === 'pull-request-policy.yml') {
+      if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/)) {
+        console.error('  ❌ pull-request-policy.yml actions/checkout step must explicitly configure ref: ${{ github.event.pull_request.base.sha }}.');
+        hasErrors = true;
+      } else {
+        console.log('  ✔ Trusted PR base SHA checkout enforced');
+      }
+    }
+    if (file === 'pull-request-label-check.yml') {
+      if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/)) {
+        console.error('  ❌ pull-request-label-check.yml actions/checkout step must explicitly configure ref: ${{ github.event.pull_request.base.sha }}.');
+        hasErrors = true;
+      } else {
+        console.log('  ✔ Trusted PR base SHA checkout enforced');
+      }
+    }
+  }
+
+  // Ensure both base-SHA-enforced workflows are present
+  for (const requiredWorkflow of ['pull-request-policy.yml', 'pull-request-label-check.yml']) {
+    if (!files.includes(requiredWorkflow)) {
+      console.error(`  ❌ Required workflow file missing: ${requiredWorkflow}`);
+      hasErrors = true;
     }
   }
 
