@@ -13,11 +13,19 @@ permissions:
   contents: read
   security-events: write
 
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   analyze:
-    name: Analyze Code Quality & Security
+    name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['javascript-typescript', 'actions']
 
     steps:
       - name: Checkout repository
@@ -26,10 +34,10 @@ jobs:
       - name: Initialize CodeQL
         uses: github/codeql-action/init@6bb034416e76712ecb87918e85e47979148d5d1f # v3.28.11
         with:
-          languages: javascript-typescript
+          languages: ${{ matrix.language }}
           queries: security-extended,security-and-quality
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@6bb034416e76712ecb87918e85e47979148d5d1f # v3.28.11
         with:
-          category: "/language:javascript-typescript"
+          category: "/language:${{ matrix.language }}"
