@@ -98,10 +98,17 @@ export function parseUsernameArg(rawTarget) {
  */
 export function stripCommentsAndCode(markdown) {
   if (!markdown || typeof markdown !== 'string') return '';
-  return markdown
-    .replace(/<!--[\s\S]*?-->/g, '')
+  let cleaned = markdown
     .replace(/```[\s\S]*?```/g, '')
     .replace(/~~~[\s\S]*?~~~/g, '');
+
+  let previous;
+  do {
+    previous = cleaned;
+    cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, '');
+  } while (cleaned !== previous);
+
+  return cleaned.replace(/<!--/g, '');
 }
 
 /**

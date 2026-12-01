@@ -47,7 +47,7 @@ test("emailTemplates escape user-controlled fields and reject malicious CTA URLs
   assert.ok(!announcement.html.includes("<svg onload=alert(1)>"));
   assert.ok(announcement.html.includes("&lt;script&gt;evil()&lt;/script&gt;"));
   assert.ok(!announcement.html.includes("javascript:alert"));
-  assert.ok(announcement.html.includes("https://eventbuddy.io/"));
+  assert.match(announcement.html, /href="https:\/\/eventbuddy\.io\/"/);
 
   const otpMail = emailTemplates.getOtpEmail({
     name: xssName,
@@ -96,7 +96,7 @@ test("emailService escapes invitation/confirmation fields and sanitizes action U
     assert.ok(inviteHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
     assert.ok(inviteHtml.includes("Hack &amp; &lt;Build&gt;"));
     assert.ok(!inviteHtml.includes("javascript:alert(1)"));
-    assert.ok(inviteHtml.includes("https://eventbuddy.io/decline?id=1"));
+    assert.match(inviteHtml, /href="https:\/\/eventbuddy\.io\/decline\?id=1"/);
 
     await emailService.sendRegistrationConfirmationEmail(
       "user@example.com",
@@ -169,7 +169,6 @@ test("executeScheduledEmail handles failed deliveries cleanly without logging em
   const origSchedule = cron.schedule;
   cron.schedule = () => ({ stop: () => {} });
 
-  const ScheduledEmail = require("../models/ScheduledEmail");
   const origSendMail = emailService.sendMailHelper;
   const origConsoleError = console.error;
   const origConsoleLog = console.log;

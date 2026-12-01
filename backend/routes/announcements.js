@@ -10,7 +10,6 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { sendMailHelper } = require("../utils/emailService");
 const { escapeHtml, escapeHtmlWithBreaks } = require("../utils/emailSanitizer");
-const { verifyEventOwnership } = require("../socket");
 
 /**
  * Optional authentication middleware:
@@ -454,11 +453,14 @@ router.post(
   async (req, res, next) => {
     try {
       const { eventId, title, body, priority, visibleTo } = req.body;
-      if (!eventId) return next(new AppError("Event ID is required.", 400));
+      if (typeof eventId !== "string" || !eventId.trim()) {
+        return next(new AppError("Event ID is required.", 400));
+      }
       if (!title?.trim())
         return next(new AppError("Title is required.", 400));
 
-      const event = await Event.findById(eventId);
+      const normalizedEventId = String(eventId.trim());
+      const event = await Event.findById(normalizedEventId);
       if (!event) return next(new AppError("Event not found.", 404));
 
       // Resource-level organizer ownership check
@@ -496,7 +498,7 @@ router.post(
       const targetVisibility = visibleTo || "all";
 
       const announcement = await Announcement.create({
-        event: eventId,
+        event: normalizedEventId,
         author: req.user._id,
         title: title.trim(),
         body: (body || title).trim(),
@@ -514,10 +516,10 @@ router.post(
         if (io) {
           const targetRoom =
             announcement.visibleTo === "registered"
-              ? `event_${eventId}_registered`
+              ? `event_${normalizedEventId}_registered`
               : announcement.visibleTo === "shortlisted"
-              ? `event_${eventId}_shortlisted`
-              : `event_${eventId}_public`;
+              ? `event_${normalizedEventId}_shortlisted`
+              : `event_${normalizedEventId}_public`;
 
           io.to(targetRoom).emit("announcement_live", announcement);
         }
