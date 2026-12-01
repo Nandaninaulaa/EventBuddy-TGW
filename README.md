@@ -1,6 +1,10 @@
 # EventBuddy
 
-**EventBuddy** is an open-source, full-stack event and hackathon operations platform. It combines event lifecycle management, multi-stage rounds, automated evaluation rubrics, participant matching, dynamic custom form building, real-time live synchronization, and AI-assisted workflows to empower organizers and participants.
+**EventBuddy** is a full-stack event and hackathon operations platform. It combines event lifecycle management, multi-stage rounds, automated evaluation rubrics, participant matching, dynamic custom form building, real-time live synchronization, and AI-assisted workflows to empower organizers and participants.
+
+> [!NOTE]
+> **Licensing Notice (Pending Release Approval)**
+> This repository is publicly visible for review and evaluation, but its formal open-source license (**MIT License**, intended) is **pending copyright-holder confirmation and approval from TGW-Innovators**. Public visibility alone does not grant permission to copy, modify, or redistribute the software until an approved `LICENSE` file is published in the repository root.
 
 ---
 
@@ -13,7 +17,7 @@ Organizing hackathons, technical symposia, and academic competitions requires ju
 - Real-time event coordination (live countdown timers, announcements) distributed across chat apps.
 - High volume project submission reviews that overwhelm volunteer judges.
 
-EventBuddy addresses these operational challenges by consolidating the entire event lifecycle into a unified, open-source platform.
+EventBuddy addresses these operational challenges by consolidating the entire event lifecycle into a unified platform.
 
 ---
 
@@ -23,7 +27,7 @@ EventBuddy addresses these operational challenges by consolidating the entire ev
 - **Fair & Streamlined Evaluation**: Provide customizable scoring rubrics, AI-assisted pre-screening, and structured judge evaluation panels.
 - **Real-Time Participant Engagement**: Synchronize countdown timers, live announcements, and community discussions via WebSockets.
 - **Extensible Architecture**: Provide modular services for emails, storage, AI LLMs, and OAuth providers that can be swapped without rewriting business logic.
-- **Open-Source Readiness**: Maintain clear documentation, deterministic testing, safe configuration defaults, and an approachable structure for community contributors, including participants in Winter of Code Social (WOCS).
+- **Contributor Readiness**: Maintain clear documentation, deterministic testing, safe configuration defaults, and an approachable structure for community contributors, including participants in Winter of Code Social (WOCS) once licensing is finalized.
 
 ---
 
@@ -85,7 +89,7 @@ The platform enforces strict role-based access control (RBAC) across both API mi
 - **Network & State**: Axios, Socket.IO Client, React Hot Toast
 
 ### Backend
-- **Runtime & Server**: Node.js (v20+), Express 4
+- **Runtime & Server**: Node.js (`v22.x` / `v24.x` tested in CI), Express 4
 - **Database**: MongoDB via Mongoose 8
 - **Authentication**: JWT, bcrypt, Passport.js (Google & Facebook OAuth 2.0)
 - **Security**: Helmet, express-mongo-sanitize, express-rate-limit, Zod
@@ -142,16 +146,18 @@ flowchart TD
 
 ```
 EventBuddy/
-├── .github/                     # GitHub Actions CI, CodeQL & Issue Templates
-│   ├── ISSUE_TEMPLATE/          # Bug report, feature request & documentation templates
-│   ├── workflows/               # ci.yml and codeql.yml
+├── .github/                     # GitHub Actions workflows, automation scripts & templates
+│   ├── ISSUE_TEMPLATE/          # Bug report, feature request, docs templates & config.yml
+│   ├── scripts/                 # Modular GitHub contributor & maintainer automation helpers
+│   ├── scripts-tests/           # Offline unit & workflow validation tests (node:test)
+│   ├── workflows/               # CI, CodeQL & contributor/PR automation workflows
 │   ├── dependabot.yml           # Automated dependency update configuration
 │   └── PULL_REQUEST_TEMPLATE.md # Contributor pull request checklist
 ├── backend/                     # Node.js & Express REST API server
 │   ├── middlewares/             # JWT auth, RBAC & magic-byte upload validation
 │   ├── models/                  # Mongoose domain models
 │   ├── routes/                  # Express route controllers
-│   ├── socket/                  # Authenticated Socket.IO handlers
+│   ├── socket/                  # Authenticated Socket.IO handlers (single-process in-memory)
 │   ├── templates/               # Outbound HTML email templates
 │   ├── tests/                   # Automated unit and integration test suites
 │   ├── utils/                   # Storage, email, AI & error handling utilities
@@ -159,22 +165,23 @@ EventBuddy/
 │   ├── package.json             # Backend dependencies and scripts
 │   └── server.js                # Express entry point
 ├── frontend/                    # React 19 + Vite single-page application
-│   ├── public/                  # Public assets and video clips
+│   ├── public/                  # Public static assets and icons
 │   ├── src/                     # React components, context, pages & services
 │   ├── tests/                   # Frontend unit tests
 │   ├── .env.example             # Frontend environment template
 │   ├── package.json             # Frontend dependencies and scripts
 │   └── vite.config.js           # Vite configuration with /api proxy
 ├── docs/                        # Project documentation
-│   ├── CONTRIBUTOR_STARTER_TASKS.md # Curated starter tasks for new contributors
+│   ├── automation/              # Maintainer & contributor automation architecture guide
+│   ├── CONTRIBUTOR_STARTER_TASKS.md # Curated starter tasks for contributors
 │   └── ENVIRONMENT.md           # Full environment variable reference
-├── eventbuddy-scroll-animation/ # Design requirements & source video clips for hero
+├── eventbuddy-scroll-animation/ # Hero animation design requirements (large MP4 assets gitignored)
 ├── .gitignore                   # Multi-tier Git ignore configuration
 ├── CODE_OF_CONDUCT.md           # Community standards and pledge
 ├── CONTRIBUTING.md              # Contributor onboarding guide
 ├── GOVERNANCE.md                # Maintenance roles and decision-making model
 ├── README.md                    # Primary repository documentation
-├── SECURITY.md                  # Vulnerability disclosure policy
+├── SECURITY.md                  # Vulnerability disclosure policy & deployment notes
 └── SUPPORT.md                   # User and contributor support guide
 ```
 
@@ -261,10 +268,11 @@ Open your browser to [http://localhost:5173](http://localhost:5173).
 
 ### Backend Tests
 
-Execute the backend automated test suite (AI config, Auth, Events, File Upload, Security):
+Execute the backend syntax check and automated test suite (AI config, Auth, Community/Announcements HTTP auth, Events, File Upload, Security, Socket.IO):
 
 ```bash
 cd backend
+node --check server.js
 npm test
 ```
 
@@ -276,6 +284,14 @@ Execute the frontend unit test suite and production build:
 cd frontend
 npm test
 npm run build
+```
+
+### GitHub Automation Tests
+
+Execute offline unit and workflow validation tests for repository automation helpers:
+
+```bash
+node --test .github/scripts-tests/*.test.mjs
 ```
 
 ---
@@ -305,9 +321,9 @@ npm run build
 
 ## 14. Contributing
 
-Contributions from the open-source community, including participants in **Winter of Code Social (WOCS)**, are warmly welcomed!
+Contributions from community members, including participants in **Winter of Code Social (WOCS)**, are welcomed subject to repository licensing approval.
 
-Please review our [CONTRIBUTING.md](CONTRIBUTING.md) guide for details on issue assignment, branch naming, coding standards, and our pull request process. Browse [docs/CONTRIBUTOR_STARTER_TASKS.md](docs/CONTRIBUTOR_STARTER_TASKS.md) for curated starter issues.
+Please review [CONTRIBUTING.md](CONTRIBUTING.md) for details on issue assignment, contributor commands, branch naming, coding standards, and our pull request process, [docs/automation/MAINTAINER_AUTOMATION.md](docs/automation/MAINTAINER_AUTOMATION.md) for GitHub automation workflows, and [docs/CONTRIBUTOR_STARTER_TASKS.md](docs/CONTRIBUTOR_STARTER_TASKS.md) for audited backlog items.
 
 ---
 
@@ -319,7 +335,7 @@ We are committed to providing a welcoming, inclusive, and harassment-free enviro
 
 ## 16. Security Policy
 
-If you discover a security vulnerability, please review our [SECURITY.md](SECURITY.md) for reporting guidelines. Do not report security issues via public GitHub issues.
+If you discover a security vulnerability, please review our [SECURITY.md](SECURITY.md) for reporting guidelines and deployment security assumptions. Do not report security issues via public GitHub issues.
 
 ---
 
@@ -332,4 +348,4 @@ If you discover a security vulnerability, please review our [SECURITY.md](SECURI
 
 ## 18. Licensing
 
-The project is intended for release under the **MIT License**. Formal publication of the `LICENSE` file is pending copyright holder confirmation and release approval from the repository owners (**TGW-Innovators**).
+**Release Blocker — Pending Owner Approval:** No `LICENSE` file is currently published in this repository. The project is intended for release under the **MIT License**, subject to formal copyright-holder confirmation and release approval from the repository owners (**TGW-Innovators**). Until an approved `LICENSE` file is committed to the repository, public visibility does not grant permission to reuse, modify, or distribute this codebase.

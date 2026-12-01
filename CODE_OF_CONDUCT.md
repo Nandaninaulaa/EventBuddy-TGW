@@ -36,8 +36,8 @@ The following behaviors are considered harassment and are strictly prohibited:
 Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the project administrators.
 
 > [!IMPORTANT]
-> **Pending Maintainer Action — Reporting Channel Designation**  
-> An official, confidential reporting email address or reporting form must be designated and configured by the project administrators (**TGW-Innovators**). Until an official private contact address is published by the maintainers, community participants may report conduct concerns directly to the repository administrators via GitHub private messaging or designated repository maintainer profiles.
+> **Pending Maintainer Action — Confidential Reporting Channel**
+> No dedicated confidential reporting email address or private intake form has been published by the repository owners (**TGW-Innovators**) yet. Until Project Admins configure and publish an official private reporting contact, conduct concerns should not be posted in public issue threads; please wait for maintainer confirmation or contact repository administrators directly through verified private maintainer channels.
 
 All reports will be reviewed promptly and investigated fairly and confidentially. Maintainers are obligated to respect the privacy and security of the reporter.
 
@@ -47,4 +47,4 @@ Project maintainers who do not follow or enforce the Code of Conduct in good fai
 
 ## Attribution
 
-This Code of Conduct is adapted from the [Contributor Covenant](https://www.contributor-covenant.org/), version 2.1 / 3.0 standards, and reflects established open-source community guidelines.
+This document is an EventBuddy-specific community standard adapted from the [Contributor Covenant](https://www.contributor-covenant.org/) version 2.1 community guidelines.

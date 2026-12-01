@@ -45,9 +45,18 @@ body:
         - "AI Assistance / Evaluation"
         - "Real-Time Synchronization"
         - "Developer Experience / Testing"
+        - "GitHub Automation / CI"
         - "Documentation"
     validations:
       required: true
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: Concrete verifiable criteria defining when this enhancement is complete.
+    validations:
+      required: false
 
   - type: textarea
     id: alternatives

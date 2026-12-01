@@ -1,8 +1,12 @@
 # Contributing to EventBuddy
 
-Welcome, and thank you for your interest in contributing to **EventBuddy**! Whether you are an open-source newcomer, a participant in **Winter of Code Social (WOCS)**, or an experienced full-stack engineer, your contributions are appreciated.
+Welcome, and thank you for your interest in contributing to **EventBuddy**! Whether you are preparing documentation, tests, or bug fixes for **Winter of Code Social (WOCS)** or general maintenance, please review these guidelines carefully.
 
-This document outlines the contribution workflow, standards, and expectations for the repository.
+> [!NOTE]
+> **Licensing Status Notice**
+> An intended MIT `LICENSE` file is currently **pending copyright-holder approval** from **TGW-Innovators**. Public repository visibility alone does not grant reuse or redistribution rights until an approved `LICENSE` file is merged into `main`.
+
+This document outlines the contribution workflow, automated issue commands, coding standards, and expectations for the repository.
 
 ---
 
@@ -29,10 +33,12 @@ To ensure smooth collaboration and prevent duplicate effort:
 
 1. **Check Existing Issues**: Search the GitHub Issues and Pull Requests to verify that the issue or feature is not already being addressed.
 2. **Request Issue Assignment**:
-   - For **WOCS participants** and general contributors, ask to be assigned to an existing issue before starting work.
-   - Do not begin working on unassigned tasks without maintainer confirmation, as maintainers may have ongoing work or design reservations.
+   - For **WOCS participants** and general contributors, ask to be assigned to an existing open issue before starting work.
+   - Comment `/claim` on the issue to record an idempotent assignment request, `/status` to check current eligibility, `/unclaim` to release your own assignment, or `/help` for the command summary.
+   - Formal assignment requires confirmation by a maintainer or mentor (`/assign @username`). Do not begin working on unassigned tasks without maintainer confirmation.
+   - See [docs/automation/MAINTAINER_AUTOMATION.md](docs/automation/MAINTAINER_AUTOMATION.md) for full details on issue and pull-request automation rules.
 3. **Propose Substantial Changes First**:
-   - If you plan to introduce a new architectural pattern, dependency, or major workflow change, open an issue or discussion first to align with maintainers.
+   - If you plan to introduce a new architectural pattern, dependency, or major workflow change, open an issue first to align with maintainers.
 
 ---
 
@@ -130,14 +136,19 @@ Open two terminal windows:
 All contributions must pass local tests before submitting a pull request:
 
 ```bash
-# Run backend tests
+# Run backend syntax check and tests
 cd backend
+node --check server.js
 npm test
 
 # Run frontend tests & production build
 cd ../frontend
 npm test
 npm run build
+
+# Run GitHub automation tests (if editing .github/)
+cd ..
+node --test .github/scripts-tests/*.test.mjs
 ```
 
 - If you add a new endpoint or utility, provide accompanying unit or integration tests in `backend/tests/` or `frontend/tests/`.
@@ -154,10 +165,11 @@ When your changes are tested and ready:
    git push origin feature/your-feature-name
    ```
 2. **Open a Pull Request**:
-   - Open a PR against the `main` branch of `TGW-Innovators/EventBuddy-TGW`.
-   - Fill out the provided **Pull Request Template** completely.
-   - Reference the issue number you were assigned (e.g., `Closes #42`).
+   - Open a PR against the `main` branch of `TGW-Innovators/EventBuddy-TGW` (use a Draft PR if work is still in progress).
+   - Fill out the provided [Pull Request Template](.github/PULL_REQUEST_TEMPLATE.md) completely (`## Description`, `## Summary of Changes`, `## Testing & Verification`, etc.).
+   - Reference the open issue assigned to you using a GitHub closing keyword (e.g., `Closes #42`).
    - Include screenshots or screen recordings for any visible UI changes.
+   - **WOCS Labels**: Official `wocs` and `level 1` / `level 2` / `level 3` labels are applied exclusively by authorized maintainers or mentors (`/level <1|2|3>`). Do not attempt to self-assign official WOCS difficulty labels.
 3. **Code Review**:
    - Maintainers will review your submission and may request revisions.
    - Respond constructively to feedback and push updates directly to your branch.

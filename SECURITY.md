@@ -4,43 +4,50 @@ The EventBuddy maintainers take the security of our platform and users seriously
 
 ---
 
-## 1. Supported Versions
+## 1. Supported Scope
 
-EventBuddy is under active open-source development. Security updates and bug fixes are applied exclusively to the latest revision of the default branch:
+EventBuddy is under active development and licensing review. Security updates and fixes are applied to the default branch (`main`) and active hardening branches:
 
 | Version / Branch | Supported | Notes |
 |---|---|---|
-| `main` | :white_check_mark: Yes | Actively maintained branch receiving security fixes. |
-| Legacy tags / forks | :x: No | Please update to `main` for latest security improvements. |
+| `main` | :white_check_mark: Yes | Default branch for approved releases and security patches. |
+| Legacy tags / forks | :x: No | Please update to the latest `main` revision. |
 
 ---
 
 ## 2. Reporting a Vulnerability
 
 > [!WARNING]
-> **Do NOT Report Security Vulnerabilities via Public GitHub Issues**  
+> **Do NOT Report Security Vulnerabilities via Public GitHub Issues**
 > Never open a public issue, discussion thread, or pull request to disclose a suspected security vulnerability. Public disclosure before a fix is prepared puts live deployments and user data at risk.
 
 ### Preferred Reporting Method: GitHub Private Vulnerability Reporting
 
-The primary and preferred method for reporting security vulnerabilities is via **GitHub Private Vulnerability Reporting**:
+When enabled in repository settings, security vulnerabilities should be reported via **GitHub Private Vulnerability Reporting**:
 
 1. Navigate to the **Security** tab of the repository: `https://github.com/TGW-Innovators/EventBuddy-TGW/security`.
 2. Click on **Advisories** and select **Report a vulnerability**.
 3. Fill out the report form with relevant reproduction details.
 
-> [!NOTE]
-> **Repository Administrator Note**  
-> If Private Vulnerability Reporting is not yet toggled on in the repository settings, repository administrators (**TGW-Innovators**) can enable it under:  
+> [!IMPORTANT]
+> **Project Admin Verification Required**
+> Having this `SECURITY.md` file in the repository does **not** automatically turn on GitHub Private Vulnerability Reporting. Its current activation status in repository settings cannot be verified via unauthenticated API checks and requires Project Admin verification under:
 > `Settings -> Code security and analysis -> Private vulnerability reporting -> Enable`.
 
 ### Alternative Reporting Channel
 
-If GitHub Private Vulnerability Reporting is unavailable, reporters should contact the designated repository administrators privately via GitHub maintainer contact channels. Do not publish exploit details publicly.
+If **Report a vulnerability** is not active under the Security tab, contact the **TGW-Innovators** repository administrators privately through direct maintainer channels without publishing exploit details publicly.
 
 ---
 
-## 3. What to Include in a Responsible Report
+## 3. Architecture & Deployment Security Assumptions
+
+- **Single-Process Socket.IO & Background Workers**: Real-time room tracking and revocation (`backend/socket/index.js`: `revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) as well as the AI screening queue (`backend/utils/screeningQueue.js`) operate in-memory within a single Node.js process. Running multiple backend replicas without a shared Socket.IO adapter (e.g., Redis) will prevent cross-process real-time socket eviction, although REST endpoints and live `typing` checks re-verify MongoDB state on each request.
+- **No Unverified Client Identity**: Privileged API routes, announcement audience selection, and WebSocket room subscriptions rely on server-verified JWT identities (`req.user` / `socket.user`) with `isVerified === true`.
+
+---
+
+## 4. What to Include in a Responsible Report
 
 To help us investigate and triage your report efficiently, please include:
 
@@ -53,7 +60,7 @@ To help us investigate and triage your report efficiently, please include:
 
 ---
 
-## 4. Response & Remediation Process
+## 5. Response & Remediation Process
 
 When a security report is submitted:
 
@@ -64,7 +71,7 @@ When a security report is submitted:
 
 ---
 
-## 5. Responsible Disclosure & Recognition
+## 6. Responsible Disclosure & Recognition
 
 We appreciate the ethical security research community. If you report a valid vulnerability following responsible disclosure guidelines, we will happily:
 - Credit you in the security advisory and release notes (or respect your choice to remain anonymous).

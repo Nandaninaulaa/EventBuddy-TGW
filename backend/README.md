@@ -6,7 +6,7 @@ The backend REST API and WebSocket server for **EventBuddy**, powered by Node.js
 
 ## 1. Tech Stack
 
-- **Runtime**: [Node.js](https://nodejs.org/) (v20+ recommended)
+- **Runtime**: [Node.js](https://nodejs.org/) (`v22.x` / `v24.x` tested in CI)
 - **Web Framework**: [Express 4](https://expressjs.com/)
 - **Database & ODM**: [MongoDB](https://www.mongodb.com/) via [Mongoose 8](https://mongoosejs.com/)
 - **Authentication**: JWT ([jsonwebtoken](https://github.com/auth0/node-jsonwebtoken)), [bcrypt](https://github.com/kelektiv/node.bcrypt.js), [Passport.js](https://www.passportjs.org/) (Google & Facebook OAuth 2.0)
@@ -63,9 +63,11 @@ backend/
 ├── tests/                  # Automated unit and integration tests (node:test)
 │   ├── aiConfig.test.js
 │   ├── auth.test.js
+│   ├── community.test.js
 │   ├── events.test.js
 │   ├── fileUpload.test.js
-│   └── security.test.js
+│   ├── security.test.js
+│   └── socket.test.js
 ├── utils/                  # Utility services and helpers
 │   ├── aiConfig.js         # Centralized token budgeting
 │   ├── aiService.js        # OpenRouter prompt evaluation and shortlisting
@@ -109,5 +111,10 @@ Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete referenc
 ## 5. Running Tests
 
 ```bash
+node --check server.js
 npm test
 ```
+
+> [!NOTE]
+> **Single-Process Deployment Assumption**
+> Real-time Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) as well as the AI screening queue (`utils/screeningQueue.js`) operate in-memory within the current Node.js process. Multi-instance horizontal scaling requires adding a shared Socket.IO adapter (such as Redis) and external queue coordination.

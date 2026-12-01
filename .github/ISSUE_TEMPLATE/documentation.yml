@@ -23,9 +23,20 @@ body:
   - type: textarea
     id: suggested_correction
     attributes:
-      label: Suggested Correction or Addition
-      description: If you know how this should be improved, please provide the suggested wording or explanation.
+      label: Expected Result / Suggested Correction
+      description: Explain what the updated documentation should clarify and provide proposed wording if available.
       placeholder: Proposed text or instructions...
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Acceptance Criteria
+      description: What must be verified for this documentation update to be complete?
+      placeholder: |
+        - Commands and file paths match actual code and scripts
+        - Markdown links verified
     validations:
       required: false
 
