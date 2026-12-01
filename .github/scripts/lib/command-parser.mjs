@@ -108,7 +108,12 @@ export function stripCommentsAndCode(markdown) {
     cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, '');
   } while (cleaned !== previous);
 
-  return cleaned.replace(/<!--/g, '');
+  do {
+    previous = cleaned;
+    cleaned = cleaned.replace(/<!--/g, '');
+  } while (cleaned !== previous);
+
+  return cleaned;
 }
 
 /**
