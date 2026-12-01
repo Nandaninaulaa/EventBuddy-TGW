@@ -967,7 +967,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     assert.strictEqual(isSubmissionShortlisted(rejSub), false);
 
     // Rejected -> winner restores shortlistStatus to shortlisted cleanly
-    tr = applySubmissionStatusTransition(rejSub, "winner");
+    applySubmissionStatusTransition(rejSub, "winner");
     assert.strictEqual(rejSub.shortlistStatus, "shortlisted");
     assert.strictEqual(isSubmissionShortlisted(rejSub), true);
   });
