@@ -37,6 +37,7 @@ const LiveAnnouncementBanner = ({ eventId, isOrganizer, socket }) => {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [priority, setPriority] = useState("urgent");
+  const [visibleTo, setVisibleTo] = useState("all");
   const [isPosting, setIsPosting] = useState(false);
 
   // Listen for live announcements emitted from Socket
@@ -94,12 +95,14 @@ const LiveAnnouncementBanner = ({ eventId, isOrganizer, socket }) => {
         title,
         body: body || title,
         priority,
+        visibleTo,
       });
 
       if (res.data?.success) {
         toast.success("Live announcement broadcasted!");
         setTitle("");
         setBody("");
+        setVisibleTo("all");
         setShowComposer(false);
       }
     } catch (err) {
@@ -205,27 +208,42 @@ const LiveAnnouncementBanner = ({ eventId, isOrganizer, socket }) => {
                 />
               </div>
 
-              {/* Priority selection */}
-              <div className="flex items-center gap-2">
-                <span className="text-[10px] font-bold uppercase text-slate-400">Priority:</span>
-                {["info", "warning", "urgent"].map((p) => (
-                  <button
-                    key={p}
-                    type="button"
-                    onClick={() => setPriority(p)}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase transition-all ${
-                      priority === p
-                        ? p === "urgent"
-                          ? "bg-red-500 text-white"
-                          : p === "warning"
-                          ? "bg-amber-500 text-slate-950"
-                          : "bg-cyan-500 text-slate-950"
-                        : "bg-slate-900 text-slate-500 border border-white/5"
-                    }`}
+              {/* Priority & Audience selection */}
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Priority:</span>
+                  {["info", "warning", "urgent"].map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setPriority(p)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase transition-all ${
+                        priority === p
+                          ? p === "urgent"
+                            ? "bg-red-500 text-white"
+                            : p === "warning"
+                            ? "bg-amber-500 text-slate-950"
+                            : "bg-cyan-500 text-slate-950"
+                          : "bg-slate-900 text-slate-500 border border-white/5"
+                      }`}
+                    >
+                      {p}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-bold uppercase text-slate-400">Audience:</span>
+                  <select
+                    value={visibleTo}
+                    onChange={(e) => setVisibleTo(e.target.value)}
+                    className="bg-slate-950 border border-white/10 rounded-lg px-2.5 py-1 text-slate-300 text-[10px] font-bold uppercase focus:outline-none focus:ring-1 focus:ring-primary"
                   >
-                    {p}
-                  </button>
-                ))}
+                    <option value="all">Everyone (Public Banner)</option>
+                    <option value="registered">Registered Attendees Only</option>
+                    <option value="shortlisted">Shortlisted Finalists Only</option>
+                  </select>
+                </div>
               </div>
 
               <div className="flex justify-end">

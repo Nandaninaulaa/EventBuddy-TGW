@@ -3,16 +3,251 @@ const router = express.Router();
 const Announcement = require("../models/Announcement");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
-const { protect, authorize } = require("../middlewares/auth");
+const Submission = require("../models/Submission");
+const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { sendMailHelper } = require("../utils/emailService");
+const { escapeHtml, escapeHtmlWithBreaks } = require("../utils/emailSanitizer");
+
+/**
+ * Determines which announcement audiences a user is authorized to see for an event:
+ * - "all": Public announcements (visible to all guests and participants)
+ * - "registered": Announcements for confirmed attendees
+ * - "shortlisted": Announcements for participants whose project has been shortlisted
+ * - Organizers, administrators, and assigned judges have access to all visibility tiers.
+ */
+const getAnnouncementAudiencesForUser = async (event, user) => {
+  if (!event) return [];
+
+  const authUser = user && user.isVerified !== false ? user : null;
+
+  if (authUser) {
+    // Administrator override
+    if (authUser.role === "admin") {
+      return ["all", "registered", "shortlisted"];
+    }
+
+    // Event organizer
+    if (
+      event.organizer &&
+      event.organizer.toString() === authUser._id.toString()
+    ) {
+      return ["all", "registered", "shortlisted"];
+    }
+
+    // Assigned judge panel
+    if (
+      event.judges &&
+      event.judges.some(
+        (j) =>
+          (j.user && j.user.toString() === authUser._id.toString()) ||
+          (authUser.email &&
+            j.email &&
+            j.email.toLowerCase() === authUser.email.toLowerCase())
+      )
+    ) {
+      return ["all", "registered", "shortlisted"];
+    }
+
+    // Check if user is a confirmed registered participant
+    const registration = await Registration.findOne({
+      event: event._id,
+      $or: [
+        { participant: authUser._id },
+        { "teamMembers.user": authUser._id },
+        ...(authUser.email
+          ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+          : []),
+      ],
+      status: "registered",
+    });
+
+    if (registration) {
+      // Check if participant or their team is shortlisted
+      const shortlisted = await Submission.findOne({
+        event: event._id,
+        $and: [
+          {
+            $or: [
+              { participant: authUser._id },
+              ...(authUser.email
+                ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+                : []),
+            ],
+          },
+          {
+            $or: [
+              { shortlistStatus: "shortlisted" },
+              { status: { $in: ["shortlisted", "winner"] } },
+            ],
+          },
+        ],
+      });
+
+      if (shortlisted) {
+        return ["all", "registered", "shortlisted"];
+      }
+      return ["all", "registered"];
+    }
+  }
+
+  // Public guests and unregistered viewers only receive announcements visible to "all"
+  return ["all"];
+};
+
+/**
+ * Resolves the recipient list for announcement email dispatches based on audience:
+ * - "shortlisted": Only confirmed participants whose submissions or teams are shortlisted.
+ * - "registered" | "all": Confirmed registered participants and accepted team members.
+ * Non-shortlisted participants NEVER receive shortlisted announcements.
+ * Deduplicates recipient email addresses and avoids exposing recipient PII in responses/logs.
+ */
+const getAnnouncementEmailRecipients = async (
+  eventId,
+  visibleTo = "registered"
+) => {
+  if (!eventId) return [];
+
+  const recipientMap = new Map();
+
+  const addRecipient = (name, email) => {
+    if (!email || typeof email !== "string") return;
+    const cleanEmail = email.toLowerCase().trim();
+    if (cleanEmail && !recipientMap.has(cleanEmail)) {
+      recipientMap.set(cleanEmail, {
+        name:
+          (name && typeof name === "string" ? name.trim() : "") ||
+          "Participant",
+        email: cleanEmail,
+      });
+    }
+  };
+
+  if (visibleTo === "shortlisted") {
+    // Only participants and team members with a shortlisted submission
+    const shortlistedSubmissions = await Submission.find({
+      event: eventId,
+      $or: [
+        { shortlistStatus: "shortlisted" },
+        { status: { $in: ["shortlisted", "winner"] } },
+      ],
+    }).populate("participant", "name email");
+
+    for (const sub of shortlistedSubmissions) {
+      if (sub.participant && sub.participant.email) {
+        addRecipient(sub.participant.name, sub.participant.email);
+      }
+      if (Array.isArray(sub.teamMembers)) {
+        for (const tm of sub.teamMembers) {
+          if (tm && tm.email) {
+            addRecipient(tm.name, tm.email);
+          }
+        }
+      }
+    }
+  } else {
+    // "registered" or "all": confirmed registered attendees and accepted team members
+    const registrations = await Registration.find({
+      event: eventId,
+      status: "registered",
+    }).populate("participant", "name email");
+
+    for (const reg of registrations) {
+      if (reg.participant && reg.participant.email) {
+        addRecipient(reg.participant.name, reg.participant.email);
+      }
+      if (Array.isArray(reg.teamMembers)) {
+        for (const tm of reg.teamMembers) {
+          if (tm && tm.email && (!tm.status || tm.status === "accepted")) {
+            addRecipient(tm.name, tm.email);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(recipientMap.values());
+};
 
 // @route   GET /api/announcements/event/:eventId
-// @desc    Get all announcements for an event (public for now, filtered by visibility)
-router.get("/event/:eventId", async (req, res, next) => {
+// @desc    Get announcements for an event, strictly filtered by user's audience qualification
+router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
   try {
-    const announcements = await Announcement.find({ event: req.params.eventId })
-      .populate("author", "name email")
+    const { eventId } = req.params;
+    const event = await Event.findById(eventId).select(
+      "_id organizer visibility status judges"
+    );
+
+    if (!event) return next(new AppError("Event not found.", 404));
+
+    // Status: Draft events can only be accessed by organizers and administrators
+    if (event.status === "draft") {
+      if (
+        !req.user ||
+        (req.user.role !== "admin" &&
+          event.organizer.toString() !== req.user._id.toString())
+      ) {
+        return next(
+          new AppError("Forbidden: Draft events are not accessible.", 403)
+        );
+      }
+    }
+
+    // Status: Cancelled events are blocked for public guests and unregistered viewers
+    if (event.status === "cancelled") {
+      if (!req.user) {
+        return next(
+          new AppError(
+            "Forbidden: Cancelled events are not accessible to public guests.",
+            403
+          )
+        );
+      }
+
+      const audiences = await getAnnouncementAudiencesForUser(event, req.user);
+      // Unregistered users only get ["all"]; require confirmed registration, judge, organizer, or admin
+      if (audiences.length === 1 && audiences[0] === "all") {
+        return next(
+          new AppError(
+            "Forbidden: Cancelled events are only accessible to organizers and confirmed attendees.",
+            403
+          )
+        );
+      }
+    }
+
+    // Visibility: Private events require authentication and attendee authorization
+    if (event.visibility === "private") {
+      if (!req.user) {
+        return next(
+          new AppError(
+            "Unauthorized: Authentication required to view private event announcements.",
+            401
+          )
+        );
+      }
+
+      const audiences = await getAnnouncementAudiencesForUser(event, req.user);
+      if (audiences.length === 1 && audiences[0] === "all") {
+        return next(
+          new AppError(
+            "Forbidden: You must be a registered participant or organizer to view announcements for this private event.",
+            403
+          )
+        );
+      }
+    }
+
+    const allowedAudiences = await getAnnouncementAudiencesForUser(
+      event,
+      req.user
+    );
+
+    const announcements = await Announcement.find({
+      event: eventId,
+      visibleTo: { $in: allowedAudiences },
+    })
+      .populate("author", "name avatar role")
       .sort({ isPinned: -1, createdAt: -1 });
 
     res.status(200).json({ success: true, announcements });
@@ -22,22 +257,53 @@ router.get("/event/:eventId", async (req, res, next) => {
 });
 
 // @route   POST /api/announcements/event/:eventId
-// @desc    Create an announcement for an event (Organizer only)
+// @desc    Create an announcement for an event (Organizer or admin only)
 router.post(
   "/event/:eventId",
   protect,
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const event = await Event.findById(req.params.eventId).populate("organizer", "name email");
+      const event = await Event.findById(req.params.eventId);
       if (!event) return next(new AppError("Event not found.", 404));
-      if (event.organizer._id.toString() !== req.user._id.toString()) {
-        return next(new AppError("Not authorized to post announcements for this event.", 403));
+
+      // Resource-level ownership check
+      if (
+        req.user.role !== "admin" &&
+        (!event.organizer ||
+          event.organizer.toString() !== req.user._id.toString())
+      ) {
+        return next(
+          new AppError(
+            "Forbidden: You are not authorized to post announcements for this event.",
+            403
+          )
+        );
       }
 
-      const { title, body, priority, isPinned, visibleTo, sendEmail } = req.body;
-      if (!title?.trim()) return next(new AppError("Announcement title is required.", 400));
-      if (!body?.trim()) return next(new AppError("Announcement body is required.", 400));
+      if (event.status === "cancelled") {
+        return next(
+          new AppError("Cannot post announcements to a cancelled event.", 400)
+        );
+      }
+
+      const { title, body, priority, isPinned, visibleTo, sendEmail } =
+        req.body;
+      if (!title?.trim())
+        return next(new AppError("Announcement title is required.", 400));
+      if (!body?.trim())
+        return next(new AppError("Announcement body is required.", 400));
+
+      const validVisibilities = ["all", "registered", "shortlisted"];
+      if (visibleTo !== undefined && !validVisibilities.includes(visibleTo)) {
+        return next(
+          new AppError(
+            "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+            400
+          )
+        );
+      }
+      const targetVisibility = visibleTo || "registered";
 
       const announcement = await Announcement.create({
         event: req.params.eventId,
@@ -46,39 +312,58 @@ router.post(
         body: body.trim(),
         priority: priority || "normal",
         isPinned: !!isPinned,
-        visibleTo: visibleTo || "registered",
+        visibleTo: targetVisibility,
       });
 
-      // Optionally send email to registered participants
+      // Optionally send email to audience-qualified recipients
       if (sendEmail) {
         try {
-          const registrations = await Registration.find({
-            event: req.params.eventId,
-            status: "registered",
-          }).populate("participant", "name email");
-
-          const emailPromises = registrations.map(reg =>
-            sendMailHelper({
-              to: reg.participant.email,
-              subject: `[${event.title}] ${title}`,
-              text: `Hello ${reg.participant.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
-              html: `<p>Hello <strong>${reg.participant.name}</strong>,</p><p>${body.replace(/\n/g, "<br>")}</p><p>— <em>${event.title} Organizer Team</em></p>`
-            }).catch(console.error)
+          const recipients = await getAnnouncementEmailRecipients(
+            req.params.eventId,
+            targetVisibility
           );
-          await Promise.all(emailPromises);
+
+          const safeEventTitle = escapeHtml(event.title);
+          const safeBodyHtml = escapeHtmlWithBreaks(body);
+
+          const results = await Promise.allSettled(
+            recipients.map((rec) =>
+              sendMailHelper({
+                to: rec.email,
+                subject: `[${event.title}] ${title}`,
+                text: `Hello ${rec.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
+                html: `<p>Hello <strong>${escapeHtml(rec.name)}</strong>,</p><p>${safeBodyHtml}</p><p>— <em>${safeEventTitle} Organizer Team</em></p>`,
+              })
+            )
+          );
+
+          const failedDeliveries = results.filter((r) => r.status === "rejected");
+          if (failedDeliveries.length > 0) {
+            console.error(
+              `[Announcements] Email broadcast had ${failedDeliveries.length} failed delivery(s) out of ${recipients.length}.`,
+              failedDeliveries[0]?.reason?.message || failedDeliveries[0]?.reason || "Unknown error"
+            );
+          }
         } catch (emailErr) {
-          console.error("[Announcements] Email broadcast error:", emailErr);
+          console.error("[Announcements] Email broadcast error:", emailErr.message || emailErr);
         }
       }
 
-      await announcement.populate("author", "name email");
+      await announcement.populate("author", "name avatar role");
 
-      // Emit via socket if available
+      // Emit via socket with audience separation
       try {
         const { getIO } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`event_${req.params.eventId}`).emit("announcement_live", announcement);
+          const targetRoom =
+            announcement.visibleTo === "registered"
+              ? `event_${req.params.eventId}_registered`
+              : announcement.visibleTo === "shortlisted"
+              ? `event_${req.params.eventId}_shortlisted`
+              : `event_${req.params.eventId}_public`;
+
+          io.to(targetRoom).emit("announcement_live", announcement);
         }
       } catch (sErr) {
         console.error("Socket emit announcement error:", sErr);
@@ -92,37 +377,83 @@ router.post(
 );
 
 // @route   POST /api/announcements/live-push
-// @desc    Quick push announcement to live event banner
+// @desc    Quick push announcement to live event banner (Resource-level organizer check enforced)
 router.post(
   "/live-push",
   protect,
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const { eventId, title, body, priority, sendEmail } = req.body;
-      if (!eventId) return next(new AppError("Event ID is required.", 400));
-      if (!title?.trim()) return next(new AppError("Title is required.", 400));
+      const { eventId, title, body, priority, visibleTo } = req.body;
+      if (typeof eventId !== "string" || !eventId.trim()) {
+        return next(new AppError("Event ID is required.", 400));
+      }
+      if (!title?.trim())
+        return next(new AppError("Title is required.", 400));
 
-      const event = await Event.findById(eventId);
+      const normalizedEventId = String(eventId.trim());
+      const event = await Event.findById(normalizedEventId);
       if (!event) return next(new AppError("Event not found.", 404));
 
+      // Resource-level organizer ownership check
+      if (
+        req.user.role !== "admin" &&
+        (!event.organizer ||
+          event.organizer.toString() !== req.user._id.toString())
+      ) {
+        return next(
+          new AppError(
+            "Forbidden: You are not authorized to broadcast live announcements for this event.",
+            403
+          )
+        );
+      }
+
+      if (event.status === "cancelled") {
+        return next(
+          new AppError(
+            "Cannot broadcast live announcements for a cancelled event.",
+            400
+          )
+        );
+      }
+
+      const validVisibilities = ["all", "registered", "shortlisted"];
+      if (visibleTo !== undefined && !validVisibilities.includes(visibleTo)) {
+        return next(
+          new AppError(
+            "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+            400
+          )
+        );
+      }
+      const targetVisibility = visibleTo || "all";
+
       const announcement = await Announcement.create({
-        event: eventId,
+        event: normalizedEventId,
         author: req.user._id,
         title: title.trim(),
         body: (body || title).trim(),
         priority: priority || "urgent",
         isPinned: true,
-        visibleTo: "all",
+        visibleTo: targetVisibility,
       });
 
-      await announcement.populate("author", "name email");
+      await announcement.populate("author", "name avatar role");
 
+      // Emit with strict audience separation
       try {
         const { getIO } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`event_${eventId}`).emit("announcement_live", announcement);
+          const targetRoom =
+            announcement.visibleTo === "registered"
+              ? `event_${normalizedEventId}_registered`
+              : announcement.visibleTo === "shortlisted"
+              ? `event_${normalizedEventId}_shortlisted`
+              : `event_${normalizedEventId}_public`;
+
+          io.to(targetRoom).emit("announcement_live", announcement);
         }
       } catch (sErr) {
         console.error("Socket push error:", sErr);
@@ -137,43 +468,78 @@ router.post(
 
 // @route   PUT /api/announcements/:id
 // @desc    Update an announcement (Organizer/author only)
-router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
-  try {
-    const announcement = await Announcement.findById(req.params.id);
-    if (!announcement) return next(new AppError("Announcement not found.", 404));
-    if (announcement.author.toString() !== req.user._id.toString()) {
-      return next(new AppError("Not authorized to update this announcement.", 403));
+router.put(
+  "/:id",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const announcement = await Announcement.findById(req.params.id);
+      if (!announcement)
+        return next(new AppError("Announcement not found.", 404));
+      if (
+        req.user.role !== "admin" &&
+        announcement.author.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to update this announcement.", 403)
+        );
+      }
+
+      const { title, body, priority, isPinned, visibleTo } = req.body;
+      if (title !== undefined) announcement.title = title.trim();
+      if (body !== undefined) announcement.body = body.trim();
+      if (priority !== undefined) announcement.priority = priority;
+      if (isPinned !== undefined) announcement.isPinned = isPinned;
+      if (visibleTo !== undefined) {
+        if (!["all", "registered", "shortlisted"].includes(visibleTo)) {
+          return next(
+            new AppError(
+              "Invalid audience: visibleTo must be 'all', 'registered', or 'shortlisted'.",
+              400
+            )
+          );
+        }
+        announcement.visibleTo = visibleTo;
+      }
+
+      await announcement.save();
+      await announcement.populate("author", "name avatar role");
+      res.status(200).json({ success: true, announcement });
+    } catch (err) {
+      next(err);
     }
-
-    const { title, body, priority, isPinned, visibleTo } = req.body;
-    if (title !== undefined) announcement.title = title.trim();
-    if (body !== undefined) announcement.body = body.trim();
-    if (priority !== undefined) announcement.priority = priority;
-    if (isPinned !== undefined) announcement.isPinned = isPinned;
-    if (visibleTo !== undefined) announcement.visibleTo = visibleTo;
-
-    await announcement.save();
-    res.status(200).json({ success: true, announcement });
-  } catch (err) {
-    next(err);
   }
-});
+);
 
 // @route   DELETE /api/announcements/:id
 // @desc    Delete an announcement (Organizer/author only)
-router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res, next) => {
-  try {
-    const announcement = await Announcement.findById(req.params.id);
-    if (!announcement) return next(new AppError("Announcement not found.", 404));
-    if (announcement.author.toString() !== req.user._id.toString()) {
-      return next(new AppError("Not authorized to delete this announcement.", 403));
-    }
+router.delete(
+  "/:id",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const announcement = await Announcement.findById(req.params.id);
+      if (!announcement)
+        return next(new AppError("Announcement not found.", 404));
+      if (
+        req.user.role !== "admin" &&
+        announcement.author.toString() !== req.user._id.toString()
+      ) {
+        return next(
+          new AppError("Not authorized to delete this announcement.", 403)
+        );
+      }
 
-    await announcement.deleteOne();
-    res.status(200).json({ success: true, message: "Announcement deleted." });
-  } catch (err) {
-    next(err);
+      await announcement.deleteOne();
+      res.status(200).json({ success: true, message: "Announcement deleted." });
+    } catch (err) {
+      next(err);
+    }
   }
-});
+);
 
 module.exports = router;
+module.exports.getAnnouncementAudiencesForUser = getAnnouncementAudiencesForUser;
+module.exports.getAnnouncementEmailRecipients = getAnnouncementEmailRecipients;

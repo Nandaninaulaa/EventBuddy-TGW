@@ -1,36 +1,351 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# EventBuddy
 
-## Getting Started
+**EventBuddy** is a full-stack event and hackathon operations platform. It combines event lifecycle management, multi-stage rounds, automated evaluation rubrics, participant matching, dynamic custom form building, real-time live synchronization, and AI-assisted workflows to empower organizers and participants.
 
-First, run the development server:
+> [!NOTE]
+> **Licensing Notice (Pending Release Approval)**
+> This repository is publicly visible for review and evaluation, but its formal open-source license (**MIT License**, intended) is **pending copyright-holder confirmation and approval from TGW-Innovators**. Public visibility alone does not grant permission to copy, modify, or redistribute the software until an approved `LICENSE` file is published in the repository root.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+---
+
+## 1. Problem Statement
+
+Organizing hackathons, technical symposia, and academic competitions requires juggling fragmented tools:
+- Form builders for registration that lack team logic or validation.
+- Manual email tools that cannot automate multi-stage notifications.
+- Disconnected spreadsheets for judging that lead to inconsistent scoring.
+- Real-time event coordination (live countdown timers, announcements) distributed across chat apps.
+- High volume project submission reviews that overwhelm volunteer judges.
+
+EventBuddy addresses these operational challenges by consolidating the entire event lifecycle into a unified platform.
+
+---
+
+## 2. Project Objectives
+
+- **Unified Lifecycle Management**: Manage event drafts, publishing, registrations, live phases, and final results in one cohesive system.
+- **Fair & Streamlined Evaluation**: Provide customizable scoring rubrics, AI-assisted pre-screening, and structured judge evaluation panels.
+- **Real-Time Participant Engagement**: Synchronize countdown timers, live announcements, and community discussions via WebSockets.
+- **Extensible Architecture**: Provide modular services for emails, storage, AI LLMs, and OAuth providers that can be swapped without rewriting business logic.
+- **Contributor Readiness**: Maintain clear documentation, deterministic testing, safe configuration defaults, and an approachable structure for community contributors, including participants in Winter of Code Social (WOCS) once licensing is finalized.
+
+---
+
+## 3. Major Features
+
+### Event Management & Discovery
+- **Event Lifecycle Tracking**: Support for `draft`, `published`, `ongoing`, `completed`, and `cancelled` states.
+- **Multi-Track Competitions**: Create specialized tracks (e.g., AI/ML, Web3, FinTech) with custom problem statements.
+- **Multi-Stage Rounds**: Configure sequential rounds (e.g., Idea Submission, Prototype, Grand Finale) with individual deadlines.
+- **Banner Customization**: Organizer banner uploads with server-side magic-byte image validation.
+
+### Registration & Team Formation
+- **Flexible Entry**: Support for both solo competitors and multi-member teams.
+- **Teammate Invitations**: Send email invitations with automated acceptance/decline tracking.
+- **Dual OTP Verification**: Secure account verification with email and mobile OTP flows.
+- **Automated Teammate Matching**: Match participants based on skills, interests, and event requirements.
+
+### AI-Assisted Workflows (OpenRouter / OpenAI SDK)
+- **Event Blueprint Generation**: Generate hackathon themes, tracks, problem statements, and prize suggestions on demand.
+- **Submission Pre-Screening**: Automated document parsing (PDF and PPTX) with AI-powered relevance and scoring analysis.
+- **Candidate Shortlisting**: Natural-language prompt-guided shortlisting of project deliverables.
+
+### Custom Form Engine
+- **Dynamic Form Builder**: Build custom participant surveys, check-in forms, and feedback questionnaires.
+- **AI Form Generator**: Generate domain-specific form fields from natural language prompts.
+- **Multi-Format Export**: Export responses to CSV for offline analysis.
+
+### Real-Time Live Operations (Socket.IO)
+- **Dual Live Countdown Timer**: Synchronized countdown clocks for round deadlines with organizer override broadcasts.
+- **Live Announcements**: Real-time broadcast banners for urgent schedule changes and announcements.
+- **Community Chat & Polls**: Channel-based community discussions and live voting.
+
+### Email Automation & Scheduling
+- **Multi-Provider Dispatch**: Seamless switching between SMTP, SendGrid, and Resend.
+- **Automated Scheduler**: Schedule email broadcasts to specific target segments (all registered, shortlisted, rejected) with a background cron engine.
+
+---
+
+## 4. User Roles & Permissions
+
+The platform enforces strict role-based access control (RBAC) across both API middleware and client-side route guards:
+
+| Role | Responsibilities & Capabilities |
+|---|---|
+| **Participant** | Discovers events, registers solo or as a team, responds to team invites, submits deliverables (PDF/PPTX), accesses live event timers, and participates in community channels. |
+| **Organizer** | Creates and edits events, configures tracks and rounds, uploads banners, defines evaluation rubrics, schedules automated emails, builds custom forms, reviews submissions, and manages live timers. |
+| **Judge** | Assigned to specific events to evaluate submissions according to defined weighted rubrics and submit scores. |
+| **Administrator** | System-wide administrator capable of managing user roles, viewing platform-wide health metrics, and governing events. |
+
+---
+
+## 5. Technology Stack
+
+### Frontend
+- **Framework**: React 19, Vite 8, JavaScript
+- **Styling**: Tailwind CSS 3, PostCSS, Autoprefixer
+- **Routing**: React Router v7
+- **Motion & UI**: Framer Motion 12, GSAP 3, Lenis, Lucide React, Recharts 3
+- **Network & State**: Axios, Socket.IO Client, React Hot Toast
+
+### Backend
+- **Runtime & Server**: Node.js (`v22.x` / `v24.x` tested in CI), Express 4
+- **Database**: MongoDB via Mongoose 8
+- **Authentication**: JWT, bcrypt, Passport.js (Google & Facebook OAuth 2.0)
+- **Security**: Helmet, express-mongo-sanitize, express-rate-limit, Zod
+- **Real-Time**: Socket.IO 4 with token authentication verification
+- **File Handling**: Multer 2 with magic-byte signature validation
+- **Cloud Storage**: Cloudinary SDK
+- **AI Integration**: OpenRouter API via OpenAI SDK
+- **Email Delivery**: Nodemailer, SendGrid Mail, Resend, node-cron
+- **Document Processing**: pdf-parse, officeparser, exceljs, pdfkit
+
+---
+
+## 6. System Architecture
+
+```mermaid
+flowchart TD
+    Client["Client Browser<br/>(React 19 + Vite + Tailwind)"]
+
+    subgraph ReverseProxy["Development / Ingress"]
+        ViteProxy["Vite Dev Proxy<br/>(:5173 /api -> :5000)"]
+    end
+
+    subgraph BackendAPI["EventBuddy Express Server (:5000)"]
+        Router["Express Routers<br/>(Auth, Events, Submissions, Forms)"]
+        AuthMiddleware["Security & Auth Middleware<br/>(JWT protect, RBAC authorize, RateLimit, MongoSanitize)"]
+        SocketServer["Socket.IO Server<br/>(Live Timer, Announcements, Community)"]
+        CronService["Email Scheduler Cron<br/>(node-cron)"]
+    end
+
+    subgraph StorageLayer["Data & File Storage"]
+        MongoDB[("MongoDB Database<br/>(Users, Events, Submissions)")]
+        Cloudinary["Cloudinary<br/>(Event Banners & Project Deliverables)"]
+    end
+
+    subgraph ExternalServices["External APIs"]
+        OpenRouter["OpenRouter API<br/>(AI Blueprints & Screening)"]
+        EmailProviders["Email Transports<br/>(SMTP / SendGrid / Resend)"]
+        OAuthProviders["OAuth 2.0<br/>(Google & Facebook)"]
+    end
+
+    Client -->|HTTP REST /api| ViteProxy --> Router
+    Client -->|WebSocket| SocketServer
+    Router --> AuthMiddleware
+    AuthMiddleware --> MongoDB
+    Router --> Cloudinary
+    Router --> OpenRouter
+    Router --> OAuthProviders
+    CronService --> EmailProviders
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 7. Repository Structure
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+EventBuddy/
+├── .github/                     # GitHub Actions workflows, automation scripts & templates
+│   ├── ISSUE_TEMPLATE/          # Bug report, feature request, docs templates & config.yml
+│   ├── scripts/                 # Modular GitHub contributor & maintainer automation helpers
+│   ├── scripts-tests/           # Offline unit & workflow validation tests (node:test)
+│   ├── workflows/               # CI, CodeQL & contributor/PR automation workflows
+│   ├── dependabot.yml           # Automated dependency update configuration
+│   └── PULL_REQUEST_TEMPLATE.md # Contributor pull request checklist
+├── backend/                     # Node.js & Express REST API server
+│   ├── middlewares/             # JWT auth, RBAC & magic-byte upload validation
+│   ├── models/                  # Mongoose domain models
+│   ├── routes/                  # Express route controllers
+│   ├── socket/                  # Authenticated Socket.IO handlers (single-process in-memory)
+│   ├── templates/               # Outbound HTML email templates
+│   ├── tests/                   # Automated unit and integration test suites
+│   ├── utils/                   # Storage, email, AI & error handling utilities
+│   ├── .env.example             # Backend environment template
+│   ├── package.json             # Backend dependencies and scripts
+│   └── server.js                # Express entry point
+├── frontend/                    # React 19 + Vite single-page application
+│   ├── public/                  # Public static assets and icons
+│   ├── src/                     # React components, context, pages & services
+│   ├── tests/                   # Frontend unit tests
+│   ├── .env.example             # Frontend environment template
+│   ├── package.json             # Frontend dependencies and scripts
+│   └── vite.config.js           # Vite configuration with /api proxy
+├── docs/                        # Project documentation
+│   ├── automation/              # Maintainer & contributor automation architecture guide
+│   ├── CONTRIBUTOR_STARTER_TASKS.md # Curated starter tasks for contributors
+│   └── ENVIRONMENT.md           # Full environment variable reference
+├── eventbuddy-scroll-animation/ # Hero animation design requirements (large MP4 assets gitignored)
+├── .gitignore                   # Multi-tier Git ignore configuration
+├── CODE_OF_CONDUCT.md           # Community standards and pledge
+├── CONTRIBUTING.md              # Contributor onboarding guide
+├── GOVERNANCE.md                # Maintenance roles and decision-making model
+├── README.md                    # Primary repository documentation
+├── SECURITY.md                  # Vulnerability disclosure policy & deployment notes
+└── SUPPORT.md                   # User and contributor support guide
+```
 
-## Learn More
+---
 
-To learn more about Next.js, take a look at the following resources:
+## 8. Prerequisites
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Ensure your local development environment meets these minimum requirements:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- **Node.js**: `v22.x` or `v24.x` (Active LTS release lines recommended)
+- **npm**: `v10.x` or later
+- **MongoDB**: Local MongoDB instance (`mongodb://127.0.0.1:27017`) or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster
+- **Git**: Latest version
 
-## Deploy on Vercel
+---
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## 9. Local Installation & Setup
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+### Step 1: Clone the Repository
+
+```bash
+git clone https://github.com/TGW-Innovators/EventBuddy-TGW.git
+cd EventBuddy-TGW
+```
+
+### Step 2: Configure Environment Variables
+
+1. **Backend**:
+   ```bash
+   cd backend
+   cp .env.example .env
+   ```
+   *Edit `backend/.env` with your values. For local development, defaults work out-of-the-box with a local MongoDB instance. See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for details.*
+
+2. **Frontend**:
+   ```bash
+   cd ../frontend
+   cp .env.example .env
+   cd ..
+   ```
+
+### Step 3: Install Dependencies
+
+Install backend and frontend dependencies using clean install:
+
+```bash
+# Install backend dependencies
+cd backend
+npm ci
+
+# Install frontend dependencies
+cd ../frontend
+npm ci
+cd ..
+```
+
+---
+
+## 10. Starting the Application
+
+Run the backend and frontend in separate terminal windows:
+
+### Terminal 1: Backend Server
+
+```bash
+cd backend
+npm run dev
+```
+*The backend API server will start on `http://localhost:5000`.*
+
+### Terminal 2: Frontend Client
+
+```bash
+cd frontend
+npm run dev
+```
+*The Vite development server will start on `http://localhost:5173`.*
+
+Open your browser to [http://localhost:5173](http://localhost:5173).
+
+---
+
+## 11. Testing & Building
+
+### Backend Tests
+
+Execute the backend syntax check and automated test suite (AI config, Auth, Community/Announcements HTTP auth, Email Security, Events, File Upload, Rounds & Shortlists, Security, Socket.IO):
+
+```bash
+cd backend
+node --check server.js
+npm test
+```
+
+### Frontend Tests & Build
+
+Execute the frontend unit test suite and production build:
+
+```bash
+cd frontend
+npm test
+npm run build
+```
+
+### GitHub Automation Tests
+
+Execute offline unit and workflow validation tests for repository automation helpers:
+
+```bash
+node --test .github/scripts-tests/*.test.mjs
+```
+
+---
+
+## 12. Available Scripts Summary
+
+| Directory | Command | Description |
+|---|---|---|
+| `backend/` | `npm start` | Starts Express server in production mode (`node server.js`). |
+| `backend/` | `npm run dev` | Starts server with `nodemon` for auto-reloading during development. |
+| `backend/` | `npm test` | Runs backend unit test suites with Node's native test runner. |
+| `frontend/` | `npm run dev` | Starts Vite development server at `http://localhost:5173`. |
+| `frontend/` | `npm run build` | Compiles production assets into `frontend/dist/`. |
+| `frontend/` | `npm run preview` | Locally serves the production build. |
+| `frontend/` | `npm test` | Runs frontend unit test suites. |
+
+---
+
+## 13. Troubleshooting
+
+- **MongoDB Connection Failure**: Ensure MongoDB is running locally (`mongod` or Docker `docker run -d -p 27017:27017 mongo`) or verify your MongoDB Atlas IP whitelist and credentials.
+- **Port In Use (5000 / 5173)**: Change `PORT=5001` in `backend/.env` or adjust `VITE_BACKEND_URL` in `frontend/.env`.
+- **CORS Errors**: Verify that `CLIENT_URL` in `backend/.env` matches the URL of your frontend (typically `http://localhost:5173`).
+- **File Upload Errors**: Verify that test uploads use supported file types (PDF, PPTX for submissions; JPEG, PNG, GIF, WebP for banners) and do not exceed size limits (10 MB for documents, 5 MB for banners).
+
+---
+
+## 14. Contributing
+
+Contributions from community members, including participants in **Winter of Code Social (WOCS)**, are welcomed subject to repository licensing approval.
+
+Please review [CONTRIBUTING.md](CONTRIBUTING.md) for details on issue assignment, contributor commands, branch naming, coding standards, and our pull request process, [docs/automation/MAINTAINER_AUTOMATION.md](docs/automation/MAINTAINER_AUTOMATION.md) for GitHub automation workflows, and [docs/CONTRIBUTOR_STARTER_TASKS.md](docs/CONTRIBUTOR_STARTER_TASKS.md) for audited backlog items.
+
+---
+
+## 15. Community Standards
+
+We are committed to providing a welcoming, inclusive, and harassment-free environment for all participants. Please read our [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+
+---
+
+## 16. Security Policy
+
+If you discover a security vulnerability, please review our [SECURITY.md](SECURITY.md) for reporting guidelines and deployment security assumptions. Do not report security issues via public GitHub issues.
+
+---
+
+## 17. Governance & Support
+
+- For technical questions and community help, see [SUPPORT.md](SUPPORT.md).
+- For details on project decision-making and maintainer roles, see [GOVERNANCE.md](GOVERNANCE.md).
+
+---
+
+## 18. Licensing
+
+**Release Blocker — Pending Owner Approval:** No `LICENSE` file is currently published in this repository. The project is intended for release under the **MIT License**, subject to formal copyright-holder confirmation and release approval from the repository owners (**TGW-Innovators**). Until an approved `LICENSE` file is committed to the repository, public visibility does not grant permission to reuse, modify, or distribute this codebase.

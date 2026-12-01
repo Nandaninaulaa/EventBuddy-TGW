@@ -1,0 +1,123 @@
+# EventBuddy — Backend API Server
+
+The backend REST API and WebSocket server for **EventBuddy**, powered by Node.js, Express, MongoDB, and Socket.IO.
+
+---
+
+## 1. Tech Stack
+
+- **Runtime**: [Node.js](https://nodejs.org/) (`v22.x` / `v24.x` tested in CI)
+- **Web Framework**: [Express 4](https://expressjs.com/)
+- **Database & ODM**: [MongoDB](https://www.mongodb.com/) via [Mongoose 8](https://mongoosejs.com/)
+- **Authentication**: JWT ([jsonwebtoken](https://github.com/auth0/node-jsonwebtoken)), [bcrypt](https://github.com/kelektiv/node.bcrypt.js), [Passport.js](https://www.passportjs.org/) (Google & Facebook OAuth 2.0)
+- **Validation**: [Zod 3](https://zod.dev/)
+- **Security & Protection**: [Helmet](https://helmetjs.github.io/), [express-mongo-sanitize](https://github.com/fiznool/express-mongo-sanitize), [express-rate-limit](https://github.com/express-rate-limit/express-rate-limit)
+- **Real-Time Communication**: [Socket.IO 4](https://socket.io/) with JWT connection verification
+- **File Uploads & Validation**: [Multer 2](https://github.com/expressjs/multer) with magic-byte signature validation (PDF, PPTX, JPEG, PNG, GIF, WebP)
+- **Cloud Asset Storage**: [Cloudinary](https://cloudinary.com/) SDK
+- **AI Integrations**: [OpenRouter API](https://openrouter.ai/) via [OpenAI SDK](https://github.com/openai/openai-node)
+- **Email Delivery**: [Nodemailer](https://nodemailer.com/), [SendGrid](https://sendgrid.com/), and [Resend](https://resend.com/) with automated cron scheduling via [node-cron](https://github.com/node-cron/node-cron)
+- **Document Processing**: [pdf-parse](https://www.npmjs.com/package/pdf-parse), [officeparser](https://www.npmjs.com/package/officeparser), [exceljs](https://github.com/exceljs/exceljs), [pdfkit](https://pdfkit.org/)
+
+---
+
+## 2. Directory Structure
+
+```
+backend/
+├── middlewares/            # Express request middleware
+│   ├── auth.js             # protect (JWT verification) & authorize (role enforcement)
+│   └── fileUpload.js       # Multer storage, size limits & magic-byte validation
+├── models/                 # Mongoose schemas & domain models
+│   ├── Announcement.js     # Live event announcements
+│   ├── Community.js        # Community channels and hubs
+│   ├── Event.js            # Core hackathon/event schema with tracks and rubrics
+│   ├── Form.js             # Custom dynamic forms
+│   ├── FormResponse.js     # Submissions for custom forms
+│   ├── Message.js          # Chat channel messages and reactions
+│   ├── Poll.js             # Community polls and votes
+│   ├── Registration.js     # Solo and team event registrations
+│   ├── Round.js            # Multi-stage event round specifications
+│   ├── ScheduledEmail.js   # Automated/scheduled outbound emails
+│   ├── Submission.js       # Project deliverables and AI screening records
+│   ├── TeamRequest.js      # Teammate matchmaking requests
+│   ├── Track.js            # Competition track categories
+│   └── User.js             # User accounts, hashed OTPs, profile completion
+├── routes/                 # Express REST endpoint routers
+│   ├── admin.js            # Platform stats and role governance (/api/admin)
+│   ├── announcements.js    # Event announcements (/api/announcements)
+│   ├── auth.js             # Registration, dual OTP, OAuth, login (/api/auth)
+│   ├── community.js        # Real-time channels and chat (/api/community)
+│   ├── emailScheduler.js   # Email campaigns and triggers (/api/email-scheduler)
+│   ├── events.js           # CRUD events, blueprints, rubrics (/api/events)
+│   ├── forms.js            # Custom dynamic forms (/api/forms)
+│   ├── matching.js         # Teammate recommendation & matching (/api/matching)
+│   ├── registrations.js    # Event registrations & invitations (/api/registrations)
+│   ├── rounds.js           # Round lifecycle management (/api/rounds)
+│   ├── submissions.js      # Project uploads, AI evaluation, exports (/api/submissions)
+│   └── tracks.js           # Competition tracks (/api/tracks)
+├── socket/                 # Socket.IO event handlers and authentication
+│   └── index.js            # Socket server, JWT auth handshake, room listeners
+├── templates/              # Outbound HTML email templates
+│   └── emails/emailTemplates.js
+├── tests/                  # Automated unit and integration tests (node:test)
+│   ├── aiConfig.test.js
+│   ├── auth.test.js
+│   ├── community.test.js
+│   ├── emailSecurity.test.js
+│   ├── events.test.js
+│   ├── fileUpload.test.js
+│   ├── rounds.test.js
+│   ├── security.test.js
+│   └── socket.test.js
+├── utils/                  # Utility services and helpers
+│   ├── aiConfig.js         # Centralized token budgeting
+│   ├── aiService.js        # OpenRouter prompt evaluation and shortlisting
+│   ├── emailCron.js        # Background cron runner for scheduled emails
+│   ├── emailSanitizer.js   # HTML escaping and URL protocol validation
+│   ├── emailService.js     # Multi-provider email transport (SMTP, SendGrid, Resend)
+│   ├── errorHandler.js     # AppError class and global Express error middleware
+│   ├── openRouterClient.js # OpenAI SDK client configured for OpenRouter
+│   ├── passport.js         # Google and Facebook OAuth strategies
+│   ├── screeningQueue.js   # In-memory worker queue for AI project evaluation
+│   ├── storageService.js   # Cloudinary asset storage interface
+│   └── textExtractor.js    # PDF and PPTX text parser for AI screening
+├── .env.example            # Backend environment variable template
+├── package.json            # Backend dependency manifest
+└── server.js               # Express application entry point & DB connection
+```
+
+---
+
+## 3. Environment Setup
+
+Copy `.env.example` to `.env` inside the `backend/` directory:
+
+```bash
+cp .env.example .env
+```
+
+Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete reference of all backend variables.
+
+---
+
+## 4. Available Scripts
+
+| Command | Purpose |
+|---|---|
+| `npm start` | Runs `node server.js` to start the backend in production mode. |
+| `npm run dev` | Starts the server with `nodemon` for auto-reloading during development. |
+| `npm test` | Runs the automated test suite using Node's native test runner (`node --test`). |
+
+---
+
+## 5. Running Tests
+
+```bash
+node --check server.js
+npm test
+```
+
+> [!NOTE]
+> **Single-Process Deployment Assumption**
+> Real-time Socket.IO room subscriptions and revocation helpers (`revokeRegistrationAccess`, `revokeShortlistAccess`, `reconcileEventSockets`) as well as the AI screening queue (`utils/screeningQueue.js`) operate in-memory within the current Node.js process. Multi-instance horizontal scaling requires adding a shared Socket.IO adapter (such as Redis) and external queue coordination.

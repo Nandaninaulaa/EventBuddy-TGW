@@ -1,0 +1,95 @@
+name: Bug Report
+description: Report a reproducible bug or unexpected behavior in EventBuddy
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! Please do NOT report security vulnerabilities here. Refer to [SECURITY.md](https://github.com/TGW-Innovators/EventBuddy-TGW/blob/main/SECURITY.md) for private disclosure instructions.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what the bug is.
+      placeholder: Describe what happened...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide clear, reproducible steps to trigger the bug.
+      placeholder: |
+        1. Go to '...'
+        2. Click on '...'
+        3. Scroll down to '...'
+        4. See error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+      placeholder: I expected the event registration to succeed...
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior & Error Output
+      description: What actually occurred? Include server console logs or browser console errors if available.
+      placeholder: Paste error output or describe failure...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      description: Which area of EventBuddy is affected?
+      options:
+        - "Backend API / Routes"
+        - "Frontend UI / Pages"
+        - "Authentication / OTP / OAuth"
+        - "AI Integrations (OpenRouter)"
+        - "Real-Time / Socket.IO"
+        - "File Uploads / Submissions"
+        - "Custom Form Builder"
+        - "Email Scheduler"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment Info
+      description: OS version, Node.js version (supported: v22.x / v24.x), browser, or MongoDB configuration.
+      placeholder: e.g., Windows 11, Node.js v22.14.0, Chrome 131, Local MongoDB 7.0
+    validations:
+      required: false
+
+  - type: textarea
+    id: acceptance_criteria
+    attributes:
+      label: Proposed Acceptance Criteria
+      description: Clear conditions that verify the bug fix works and regressions are covered by tests.
+      placeholder: |
+        - Root cause resolved without regressions
+        - Unit or integration test added under backend/tests/ or frontend/tests/
+    validations:
+      required: false
+
+  - type: textarea
+    id: visual_evidence
+    attributes:
+      label: Screenshots or Screen Recordings
+      description: Drag and drop screenshots or paste links demonstrating the issue.
+    validations:
+      required: false

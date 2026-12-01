@@ -1,5 +1,6 @@
 import React, { createContext, useState, useEffect, useRef } from "react";
 import api from "../services/api";
+import { updateSocketAuth, disconnectSocket } from "../services/socket";
 
 const AuthContext = createContext();
 
@@ -49,6 +50,15 @@ export const AuthProvider = ({ children }) => {
   useEffect(() => {
     loadUser();
   }, []);
+
+  // Synchronize Socket.IO client authorization with active auth token
+  useEffect(() => {
+    if (token) {
+      updateSocketAuth(token);
+    } else {
+      disconnectSocket();
+    }
+  }, [token]);
 
   // Action: Log in user
   const login = async (email, password) => {
@@ -159,6 +169,7 @@ export const AuthProvider = ({ children }) => {
   const logout = () => {
     localStorage.removeItem("token");
     delete api.defaults.headers.common["Authorization"];
+    disconnectSocket();
     setToken(null);
     setUser(null);
     setIsAuthenticated(false);

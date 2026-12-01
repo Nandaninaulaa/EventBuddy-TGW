@@ -6,6 +6,24 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
+const rateLimit = require("express-rate-limit");
+
+// Rate limiter for expensive AI generation calls (production protection with local bypass)
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // 20 blueprint generations per IP per window
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => {
+    if (process.env.NODE_ENV !== "production") return true;
+    const ip = req.ip || req.connection?.remoteAddress || "";
+    return ip === "127.0.0.1" || ip === "::1" || ip.includes("127.0.0.1");
+  },
+  message: {
+    success: false,
+    message: "Too many AI generation requests. Please try again after 15 minutes.",
+  },
+});
 
 // Zod validation schema for Event payload
 const eventValidationSchema = z.object({
@@ -316,21 +334,85 @@ router.get("/:id", async (req, res, next) => {
       return next(new AppError("Event not found.", 404));
     }
 
-    // If event is draft or private, only the organizer can view it
-    if (event.status === "draft" || event.visibility === "private") {
+    // Enforce consistent access control for draft, cancelled, and private events
+    if (
+      event.status === "draft" ||
+      event.status === "cancelled" ||
+      event.visibility === "private"
+    ) {
       const jwt = require("jsonwebtoken");
+      const User = require("../models/User");
+      const Registration = require("../models/Registration");
       const authHeader = req.headers.authorization;
-      let isOwner = false;
+      let viewer = null;
 
-      if (authHeader && authHeader.startsWith("Bearer ")) {
+      if (authHeader) {
+        if (!authHeader.startsWith("Bearer ")) {
+          return next(new AppError("Not authorized, invalid token provided.", 401));
+        }
+        const rawToken = authHeader.slice(7).trim();
+        if (!rawToken || rawToken === "null" || rawToken === "undefined") {
+          return next(new AppError("Not authorized, invalid token provided.", 401));
+        }
         try {
-          const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
-          isOwner = decoded.id === event.organizer._id.toString();
-        } catch (_) { /* invalid token = treat as guest */ }
+          const decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
+          if (decoded?.id) {
+            viewer = await User.findById(decoded.id).select("_id role email isVerified");
+          }
+        } catch (_) {
+          return next(new AppError("Not authorized, token expired or invalid.", 401));
+        }
       }
 
-      if (!isOwner) {
-        return next(new AppError("Access denied to this private event resource.", 403));
+      const verifiedViewer = viewer && viewer.isVerified !== false ? viewer : null;
+      const isAdmin = verifiedViewer?.role === "admin";
+      const organizerId = event.organizer?._id || event.organizer;
+      const isOwner =
+        verifiedViewer &&
+        organizerId &&
+        verifiedViewer._id.toString() === organizerId.toString();
+
+      if (event.status === "draft") {
+        if (!isAdmin && !isOwner) {
+          return next(new AppError("Access denied to this draft event resource.", 403));
+        }
+      } else {
+        const isJudge =
+          verifiedViewer &&
+          Array.isArray(event.judges) &&
+          event.judges.some(
+            (j) =>
+              (j.user && j.user.toString() === verifiedViewer._id.toString()) ||
+              (verifiedViewer.email &&
+                j.email &&
+                j.email.toLowerCase() === verifiedViewer.email.toLowerCase())
+          );
+
+        let isRegistered = false;
+        if (verifiedViewer && !isAdmin && !isOwner && !isJudge) {
+          const reg = await Registration.findOne({
+            event: event._id,
+            $or: [
+              { participant: verifiedViewer._id },
+              { "teamMembers.user": verifiedViewer._id },
+              ...(verifiedViewer.email
+                ? [{ "teamMembers.email": verifiedViewer.email.toLowerCase() }]
+                : []),
+            ],
+            status: "registered",
+          });
+          isRegistered = !!reg;
+        }
+
+        if (!isAdmin && !isOwner && !isJudge && !isRegistered) {
+          const isCancelled = event.status === "cancelled";
+          const msg = isCancelled
+            ? "Forbidden: Cancelled events are only accessible to organizers and confirmed attendees."
+            : "Access denied to this private event resource.";
+          return next(
+            new AppError(msg, isCancelled || verifiedViewer ? 403 : 401)
+          );
+        }
       }
     }
 
@@ -349,7 +431,7 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to update this event.", 403));
     }
 
@@ -374,6 +456,16 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       { new: true, runValidators: true }
     ).populate("organizer", "name email avatar");
 
+    // Reconcile live socket subscriptions against updated status/visibility
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(updatedEvent._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event update:", revErr);
+    }
+
     res.status(200).json({
       success: true,
       event: updatedEvent
@@ -392,8 +484,8 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
       return next(new AppError("Event not found.", 404));
     }
 
-    // Owner check
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    // Owner check (or system admin)
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to delete this event.", 403));
     }
 
@@ -427,6 +519,16 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
     // Remove event
     await Event.findByIdAndDelete(req.params.id);
 
+    // Revoke any connected sockets still subscribed to the deleted event or its community
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(req.params.id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event delete:", revErr);
+    }
+
     res.status(200).json({
       success: true,
       message: "Event and all associated tracks, registrations, submissions, forms, responses, and scheduled emails deleted successfully."
@@ -441,8 +543,11 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
 router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const { status } = req.body;
-    if (!status) {
-      return next(new AppError("Status parameter is required.", 400));
+    const allowedStatuses = ["draft", "published", "ongoing", "completed", "cancelled"];
+    if (!status || !allowedStatuses.includes(status)) {
+      return next(
+        new AppError(`Status must be one of: ${allowedStatuses.join(", ")}`, 400)
+      );
     }
 
     const event = await Event.findById(req.params.id);
@@ -451,12 +556,22 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
     }
 
     // Owner check
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to update this event.", 403));
     }
 
     event.status = status;
     await event.save();
+
+    // Reconcile live socket subscriptions after status change
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(event._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event status change:", revErr);
+    }
 
     res.status(200).json({
       success: true,
@@ -469,7 +584,7 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
 
 // @route   POST /api/events/ai-generate-idea
 // @desc    Generate interactive hackathon blueprint using OpenRouter AI
-router.post("/ai-generate-idea", async (req, res, next) => {
+router.post("/ai-generate-idea", aiLimiter, async (req, res, next) => {
   try {
     const openRouterClient = require("../utils/openRouterClient");
     const { topic, category } = req.body;
@@ -541,8 +656,8 @@ Return a raw JSON object (no markdown code blocks, no extra text) matching this 
 // @route   POST /api/events/:id/banner
 // @desc    Upload an event banner image (Organizer only, owner check)
 router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
-  const { bannerUpload } = require("../middlewares/fileUpload");
-  return bannerUpload.single("banner");
+  const { bannerUpload, validateImageContent } = require("../middlewares/fileUpload");
+  return [bannerUpload.single("banner"), validateImageContent];
 })(), async (req, res, next) => {
   try {
     const event = await Event.findById(req.params.id);
@@ -550,7 +665,7 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to manage this event.", 403));
     }
 
@@ -559,19 +674,27 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
     }
 
     const storageService = require("../utils/storageService");
+    const oldBannerUrl = event.bannerUrl;
 
-    // Delete existing banner if there is one
-    if (event.bannerUrl) {
-      await storageService.delete(event.bannerUrl).catch(err => {
-        console.error("Failed to delete old banner from storage:", err);
-      });
-    }
-
-    // Upload new banner to Cloudinary
+    // Upload new banner first so existing asset is preserved if upload fails
     const bannerUrl = await storageService.upload(req.file, "banners");
 
-    event.bannerUrl = bannerUrl;
-    await event.save();
+    try {
+      event.bannerUrl = bannerUrl;
+      await event.save();
+    } catch (saveErr) {
+      await storageService.delete(bannerUrl).catch((delErr) => {
+        console.error("Failed to clean up orphaned banner upload:", delErr?.message || delErr);
+      });
+      throw saveErr;
+    }
+
+    // Delete old banner only after the database record safely points to the new banner
+    if (oldBannerUrl && oldBannerUrl !== bannerUrl) {
+      await storageService.delete(oldBannerUrl).catch((err) => {
+        console.error("Failed to delete old banner from storage:", err?.message || err);
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -593,7 +716,7 @@ router.put("/:id/evaluation-criteria", protect, authorize("organizer", "admin"),
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to update this event.", 403));
     }
 
@@ -627,7 +750,7 @@ router.post("/:id/judges", protect, authorize("organizer", "admin"), async (req,
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage judges for this event.", 403));
     }
 
@@ -662,12 +785,21 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
   try {
     const event = await Event.findById(req.params.id);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage judges for this event.", 403));
     }
 
     event.judges = event.judges.filter(j => j.email !== decodeURIComponent(req.params.email));
     await event.save();
+
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(event._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on judge removal:", revErr);
+    }
 
     res.status(200).json({ success: true, judges: event.judges });
   } catch (err) {

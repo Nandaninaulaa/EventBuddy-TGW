@@ -18,7 +18,10 @@ class ScreeningQueue {
   async enqueue(submissionId) {
     console.log(`[Screening Queue] Enqueuing submission ${submissionId}`);
     try {
-      await Submission.findByIdAndUpdate(submissionId, { status: "screening_pending" });
+      await Submission.findByIdAndUpdate(submissionId, {
+        status: "screening_pending",
+        shortlistStatus: "pending",
+      });
       this.processNext();
     } catch (err) {
       console.error(`[Screening Queue] Error enqueuing submission:`, err);
@@ -88,8 +91,11 @@ class ScreeningQueue {
       submission.aiAnalysis = evaluation.aiAnalysis;
       submission.aiProcessedAt = new Date();
       
-      // Step 4: Update status to "screened"
+      // Step 4: Update status to "screened" without leaving stale shortlist eligibility
       submission.status = "screened";
+      if (submission.shortlistStatus === "shortlisted") {
+        submission.shortlistStatus = "pending";
+      }
       await submission.save();
 
       console.log(`[Screening Queue] Successfully screened submission: ${submission.projectTitle} (Score: ${submission.aiScore})`);
@@ -116,10 +122,15 @@ class ScreeningQueue {
 
 const queueInstance = new ScreeningQueue();
 
-// Self-bootstrapping: Auto-resume any stuck/pending jobs 5 seconds after server starts
-setTimeout(() => {
-  console.log("[Screening Queue] Starting persistent queue scanner...");
-  queueInstance.processNext();
-}, 5000);
+// Self-bootstrapping: Auto-resume any stuck/pending jobs 5 seconds after server starts (disabled in test runs)
+if (process.env.NODE_ENV !== "test") {
+  const bootTimer = setTimeout(() => {
+    console.log("[Screening Queue] Starting persistent queue scanner...");
+    queueInstance.processNext();
+  }, 5000);
+  if (typeof bootTimer.unref === "function") {
+    bootTimer.unref();
+  }
+}
 
 module.exports = queueInstance;

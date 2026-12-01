@@ -12,6 +12,47 @@ const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const { sendMailHelper } = require("../utils/emailService");
 
+const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
+
+/**
+ * Returns true if the submission qualifies its participant/team as shortlisted.
+ */
+const isSubmissionShortlisted = (submission) => {
+  if (!submission) return false;
+  return (
+    submission.shortlistStatus === "shortlisted" ||
+    SHORTLIST_QUALIFYING_STATUSES.has(submission.status)
+  );
+};
+
+/**
+ * Transitions submission.status and synchronizes submission.shortlistStatus
+ * consistently without contradictions:
+ * - "shortlisted" or "winner" -> shortlistStatus = "shortlisted"
+ * - "rejected" -> shortlistStatus = "rejected"
+ * - other review/screening states -> shortlistStatus = "pending"
+ * Returns transition metadata indicating whether shortlist eligibility was lost.
+ */
+const applySubmissionStatusTransition = (submission, nextStatus) => {
+  const wasShortlisted = isSubmissionShortlisted(submission);
+  submission.status = nextStatus;
+
+  if (SHORTLIST_QUALIFYING_STATUSES.has(nextStatus)) {
+    submission.shortlistStatus = "shortlisted";
+  } else if (nextStatus === "rejected") {
+    submission.shortlistStatus = "rejected";
+  } else {
+    submission.shortlistStatus = "pending";
+  }
+
+  const isNowShortlisted = isSubmissionShortlisted(submission);
+  return {
+    wasShortlisted,
+    isNowShortlisted,
+    lostShortlist: wasShortlisted && !isNowShortlisted,
+  };
+};
+
 // Lazy load export libraries
 let ExcelJS = null;
 let PDFDocument = null;
@@ -89,16 +130,14 @@ router.post(
         );
       }
 
-      // Upload file via storage service
-      const fileUrl = await storageService.upload(req.file, "submissions");
-
       const { projectTitle, projectDescription, trackId, repoUrl, demoUrl, videoUrl, roundId } = req.body;
 
       if (!projectTitle || !projectDescription) {
-        // Clean up uploaded file
-        await storageService.delete(fileUrl);
         return next(new AppError("Project title and description are required.", 400));
       }
+
+      // Upload file via storage service only after request validation succeeds
+      const fileUrl = await storageService.upload(req.file, "submissions");
 
       // Pull team details directly from registration record
       const submissionTeamName = registration.registrationType === "team" ? registration.teamName : "";
@@ -106,24 +145,32 @@ router.post(
         ? registration.teamMembers.map(m => ({ name: m.name, email: m.email }))
         : [];
 
-      const submission = await Submission.create({
-        event: event._id,
-        participant: req.user._id,
-        track: trackId || null,
-        round: roundId || null,
-        teamName: submissionTeamName,
-        teamMembers: submissionTeamMembers,
-        projectTitle,
-        projectDescription,
-        repoUrl: repoUrl || "",
-        demoUrl: demoUrl || "",
-        videoUrl: videoUrl || "",
-        fileUrl,
-        fileName: req.file.originalname,
-        fileSize: req.file.size,
-        fileType: req.file.originalname.split(".").pop().toLowerCase(),
-        status: "screening_pending"
-      });
+      let submission;
+      try {
+        submission = await Submission.create({
+          event: event._id,
+          participant: req.user._id,
+          track: trackId || null,
+          round: roundId || null,
+          teamName: submissionTeamName,
+          teamMembers: submissionTeamMembers,
+          projectTitle,
+          projectDescription,
+          repoUrl: repoUrl || "",
+          demoUrl: demoUrl || "",
+          videoUrl: videoUrl || "",
+          fileUrl,
+          fileName: req.file.originalname,
+          fileSize: req.file.size,
+          fileType: req.file.originalname.split(".").pop().toLowerCase(),
+          status: "screening_pending"
+        });
+      } catch (createErr) {
+        await storageService.delete(fileUrl).catch((delErr) => {
+          console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
+        });
+        throw createErr;
+      }
 
       // Trigger background screening process
       screeningQueue.enqueue(submission._id);
@@ -216,23 +263,68 @@ router.post(
     try {
       const { eventId } = req.params;
       const { topN, notifyEmail } = req.body;
-      const count = parseInt(topN, 10) || 10;
+      const parsedCount = topN !== undefined ? parseInt(topN, 10) : 10;
+      const count = Number.isInteger(parsedCount) && parsedCount >= 0 ? parsedCount : 10;
 
       const event = await Event.findById(eventId);
       if (!event) return next(new AppError("Event not found.", 404));
 
-      // Fetch top N submissions sorted by AI Score
-      const topSubmissions = await Submission.find({ event: eventId })
-        .populate("participant", "name email")
-        .sort({ aiScore: -1, createdAt: 1 })
-        .limit(count);
+      if (
+        req.user.role !== "admin" &&
+        (!event.organizer || event.organizer.toString() !== req.user._id.toString())
+      ) {
+        return next(new AppError("Not authorized to manage submissions for this event.", 403));
+      }
+
+      // Fetch top N submissions sorted by AI Score (if count > 0)
+      const topSubmissions =
+        count > 0
+          ? await Submission.find({ event: eventId })
+              .populate("participant", "name email")
+              .sort({ aiScore: -1, createdAt: 1 })
+              .limit(count)
+          : [];
 
       const topIds = topSubmissions.map((s) => s._id);
+      const topIdSet = new Set(topIds.map((id) => id.toString()));
 
-      await Submission.updateMany(
-        { _id: { $in: topIds } },
-        { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+      // Identify previously shortlisted/winner submissions falling outside the recalculated top N
+      const previouslyShortlisted = await Submission.find({
+        event: eventId,
+        $or: [
+          { shortlistStatus: "shortlisted" },
+          { status: { $in: ["shortlisted", "winner"] } },
+        ],
+      });
+      const demotedSubmissions = previouslyShortlisted.filter(
+        (s) => !topIdSet.has(s._id.toString())
       );
+
+      if (topIds.length > 0) {
+        await Submission.updateMany(
+          { event: eventId, _id: { $in: topIds } },
+          { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+        );
+      }
+
+      if (demotedSubmissions.length > 0) {
+        const demotedIds = demotedSubmissions.map((s) => s._id);
+        await Submission.updateMany(
+          { event: eventId, _id: { $in: demotedIds } },
+          { $set: { shortlistStatus: "pending", status: "screened" } }
+        );
+
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            for (const demoted of demotedSubmissions) {
+              await revokeShortlistAccessForRecord(demoted);
+            }
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on advance-top recalculation:", revErr);
+        }
+      }
 
       // Optionally dispatch shortlist results emails
       if (notifyEmail) {
@@ -288,8 +380,8 @@ router.post(
         return next(new AppError("Submission not found.", 404));
       }
 
-      // Ownership check
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      // Ownership check (or system admin)
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
       }
 
@@ -300,8 +392,22 @@ router.post(
         submission.aiAnalysis.screeningHistory.push(historyItem);
       }
 
-      submission.status = "screening_pending";
+      const transition = applySubmissionStatusTransition(
+        submission,
+        "screening_pending"
+      );
       await submission.save();
+
+      if (transition.lostShortlist) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on screen reset:", revErr);
+        }
+      }
 
       screeningQueue.enqueue(submission._id);
 
@@ -329,8 +435,8 @@ router.post(
         return next(new AppError("Submission not found.", 404));
       }
 
-      // Ownership check
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      // Ownership check (or system admin)
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
       }
 
@@ -342,8 +448,22 @@ router.post(
       }
 
       // Reset fields and set to screening pending
-      submission.status = "screening_pending";
+      const transition = applySubmissionStatusTransition(
+        submission,
+        "screening_pending"
+      );
       await submission.save();
+
+      if (transition.lostShortlist) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on screen reset:", revErr);
+        }
+      }
 
       // Enqueue for processing
       screeningQueue.enqueue(submission._id);
@@ -372,8 +492,8 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      // Owner check
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      // Owner check (or system admin)
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to generate shortlists for this event.", 403));
       }
 
@@ -389,7 +509,11 @@ router.post(
       if (updateStatus) {
         // Bulk update shortlist status: matched submissions shortlisted, unmatched rejected
         const matchedIds = shortlistResult.shortlistedIds;
-        
+        const matchedSet = new Set(matchedIds.map((id) => id.toString()));
+        const demotedSubmissions = submissions.filter(
+          (s) => isSubmissionShortlisted(s) && !matchedSet.has(s._id.toString())
+        );
+
         await Submission.updateMany(
           { event: event._id, _id: { $in: matchedIds } },
           { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
@@ -399,6 +523,19 @@ router.post(
           { event: event._id, _id: { $nin: matchedIds } },
           { $set: { shortlistStatus: "rejected", status: "rejected" } }
         );
+
+        if (demotedSubmissions.length > 0) {
+          try {
+            const { revokeShortlistAccessForRecord } = require("../socket");
+            if (typeof revokeShortlistAccessForRecord === "function") {
+              for (const demoted of demotedSubmissions) {
+                await revokeShortlistAccessForRecord(demoted);
+              }
+            }
+          } catch (revErr) {
+            console.error("Socket revocation error on AI shortlist update:", revErr);
+          }
+        }
       }
 
       // Refetch matches to return fresh status values
@@ -432,8 +569,8 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      // Owner check
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      // Owner check (or system admin)
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to manage submissions for this event.", 403));
       }
 
@@ -449,8 +586,22 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Mark all as screening_pending and enqueue
+      // Mark all as screening_pending (clearing stale shortlist state safely) and enqueue
       for (const sub of submissions) {
+        const transition = applySubmissionStatusTransition(sub, "screening_pending");
+        if (typeof sub.save === "function") {
+          await sub.save();
+        }
+        if (transition.lostShortlist) {
+          try {
+            const { revokeShortlistAccessForRecord } = require("../socket");
+            if (typeof revokeShortlistAccessForRecord === "function") {
+              await revokeShortlistAccessForRecord(sub);
+            }
+          } catch (revErr) {
+            console.error("Socket revocation error on batch-screen reset:", revErr);
+          }
+        }
         await screeningQueue.enqueue(sub._id);
       }
 
@@ -508,7 +659,7 @@ router.get(
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to view submissions for this event.", 403));
       }
 
@@ -556,16 +707,35 @@ router.put(
         return next(new AppError("Submission not found.", 404));
       }
 
-      if (submission.event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to grade this submission.", 403));
       }
 
-      submission.status = status;
-      // Mirror to shortlistStatus if applicable
-      if (status === "shortlisted") submission.shortlistStatus = "shortlisted";
-      if (status === "rejected") submission.shortlistStatus = "rejected";
-
+      const transition = applySubmissionStatusTransition(submission, status);
       await submission.save();
+
+      // Revoke shortlist socket access if participant/team lost shortlisted eligibility
+      if (transition.lostShortlist) {
+        try {
+          const {
+            revokeShortlistAccessForRecord,
+            revokeShortlistAccess,
+          } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          } else if (typeof revokeShortlistAccess === "function") {
+            const eventId = submission.event._id || submission.event;
+            const participantId =
+              submission.participant._id || submission.participant;
+            revokeShortlistAccess(eventId, participantId);
+          }
+        } catch (revErr) {
+          console.error(
+            "Socket revocation error on submission unshortlist:",
+            revErr
+          );
+        }
+      }
 
       if (submission.participant && submission.participant.email) {
         sendMailHelper({
@@ -603,10 +773,23 @@ router.delete(
         return next(new AppError("Not authorized to delete this submission.", 403));
       }
 
+      const wasShortlisted = isSubmissionShortlisted(submission);
+
       // Delete file from storage
       await storageService.delete(submission.fileUrl);
 
       await Submission.findByIdAndDelete(req.params.id);
+
+      if (wasShortlisted) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on submission delete:", revErr);
+        }
+      }
 
       res.status(200).json({
         success: true,
@@ -627,7 +810,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -669,7 +852,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -736,7 +919,7 @@ router.get(
   async (req, res, next) => {
     try {
       const event = await Event.findById(req.params.eventId);
-      if (!event || event.organizer.toString() !== req.user._id.toString()) {
+      if (!event || (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString())) {
         return next(new AppError("Not authorized to export data.", 403));
       }
 
@@ -795,7 +978,7 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
   try {
     const event = await Event.findById(req.params.eventId);
     if (!event) return next(new AppError("Event not found.", 404));
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized.", 403));
     }
     
@@ -846,3 +1029,5 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
 });
 
 module.exports = router;
+module.exports.isSubmissionShortlisted = isSubmissionShortlisted;
+module.exports.applySubmissionStatusTransition = applySubmissionStatusTransition;

@@ -32,7 +32,7 @@ router.post("/event/:eventId/generate", protect, authorize("organizer", "admin")
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage forms for this event.", 403));
     }
 
@@ -105,7 +105,7 @@ router.post("/event/:eventId", protect, authorize("organizer", "admin"), async (
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to manage forms for this event.", 403));
     }
 
@@ -144,7 +144,7 @@ router.get("/event/:eventId", protect, authorize("organizer", "admin"), async (r
       return next(new AppError("Event not found.", 404));
     }
 
-    if (event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to view forms for this event.", 403));
     }
 
@@ -241,7 +241,7 @@ router.get("/:formId/responses", protect, authorize("organizer", "admin"), async
       return next(new AppError("Form not found.", 404));
     }
 
-    if (form.event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && form.event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to view responses.", 403));
     }
 
@@ -266,7 +266,7 @@ router.get("/:formId/export", protect, authorize("organizer", "admin"), async (r
       return next(new AppError("Form not found.", 404));
     }
 
-    if (form.event.organizer.toString() !== req.user._id.toString()) {
+    if (req.user.role !== "admin" && form.event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("Not authorized to export responses.", 403));
     }
 

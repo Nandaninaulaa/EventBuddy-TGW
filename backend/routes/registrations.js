@@ -183,7 +183,10 @@ router.post(
                 declineUrl
               );
             } catch (mailErr) {
-              console.error(`Failed to send invitation to ${member.email}:`, mailErr);
+              console.error(
+                `Failed to send team invitation email for registration ${registration._id}:`,
+                mailErr?.message || mailErr
+              );
             }
           }
         }
@@ -283,6 +286,24 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       registration.status = "cancelled";
       await registration.save();
 
+      // Revoke real-time socket authorization for all affected account-linked members
+      try {
+        const {
+          revokeRegistrationAccessForRecord,
+          revokeRegistrationAccess,
+        } = require("../socket");
+        if (typeof revokeRegistrationAccessForRecord === "function") {
+          await revokeRegistrationAccessForRecord(registration);
+        } else if (typeof revokeRegistrationAccess === "function") {
+          revokeRegistrationAccess(registration.event, registration.participant);
+          if (member.user) {
+            revokeRegistrationAccess(registration.event, member.user);
+          }
+        }
+      } catch (revErr) {
+        console.error("Socket revocation error on decline:", revErr);
+      }
+
       // Notify Leader
       try {
         await emailService.sendDeclineNotificationEmail(
@@ -370,6 +391,28 @@ router.delete(
       registration.status = "cancelled";
       await registration.save();
 
+      // Revoke real-time socket authorization for all affected account-linked members
+      try {
+        const {
+          revokeRegistrationAccessForRecord,
+          revokeRegistrationAccess,
+        } = require("../socket");
+        if (typeof revokeRegistrationAccessForRecord === "function") {
+          await revokeRegistrationAccessForRecord(registration);
+        } else if (typeof revokeRegistrationAccess === "function") {
+          revokeRegistrationAccess(registration.event, req.user.id);
+          if (Array.isArray(registration.teamMembers)) {
+            for (const m of registration.teamMembers) {
+              if (m.user) {
+                revokeRegistrationAccess(registration.event, m.user);
+              }
+            }
+          }
+        }
+      } catch (revErr) {
+        console.error("Socket revocation error on cancel:", revErr);
+      }
+
       res.status(200).json({
         success: true,
         message: "Registration cancelled successfully.",
@@ -392,7 +435,7 @@ router.get(
       if (!event) {
         return next(new AppError("Event not found.", 404));
       }
-      if (event.organizer.toString() !== req.user._id.toString()) {
+      if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to view registrations for this event.", 403));
       }
 

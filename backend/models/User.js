@@ -293,7 +293,7 @@ userSchema.methods.verifyOtp = function (enteredOtp) {
 
 // Check if OTP attempts are locked out
 userSchema.methods.isLocked = function () {
-  return this.otpLockUntil && this.otpLockUntil > new Date();
+  return Boolean(this.otpLockUntil && this.otpLockUntil > new Date());
 };
 
 // Increment invalid OTP entries, triggering lockout if max reached

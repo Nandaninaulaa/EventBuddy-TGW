@@ -103,16 +103,21 @@ const EventDetail = () => {
     if (!id || id === "undefined") return;
     const s = getSocket();
     setSocket(s);
-    s.emit("join_event", id);
+    const joinEventRoom = () => {
+      s.emit("join_event", id);
+    };
+    joinEventRoom();
+    s.on("connect", joinEventRoom);
 
     api.get(`/rounds/event/${id}`).then((res) => {
       if (res.data?.success) setRounds(res.data.rounds || []);
     }).catch(() => {});
 
     return () => {
+      s.off("connect", joinEventRoom);
       s.emit("leave_event", id);
     };
-  }, [id]);
+  }, [id, isAuthenticated]);
 
   const formatDate = (dateStr) => {
     if (!dateStr) return "N/A";

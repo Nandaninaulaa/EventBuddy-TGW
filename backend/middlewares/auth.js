@@ -60,7 +60,78 @@ const authorize = (...roles) => {
   };
 };
 
+/**
+ * Optional authentication middleware:
+ * If an Authorization Bearer token is provided, decodes and populates req.user.
+ * If no token is provided, gracefully continues with req.user = null (guest).
+ * If a Bearer token is provided but is invalid or expired, rejects with 401.
+ */
+const optionalAuth = async (req, res, next) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (authHeader) {
+      if (!authHeader.startsWith("Bearer ")) {
+        return next(
+          new AppError("Not authorized, invalid token provided.", 401)
+        );
+      }
+      const rawToken = authHeader.slice(7).trim();
+      if (!rawToken || rawToken === "null" || rawToken === "undefined") {
+        return next(
+          new AppError("Not authorized, invalid token provided.", 401)
+        );
+      }
+
+      if (!process.env.JWT_SECRET) {
+        return next(new AppError("JWT secret not configured.", 500));
+      }
+
+      let decoded;
+      try {
+        decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
+      } catch (jwtErr) {
+        return next(
+          new AppError("Not authorized, token expired or invalid.", 401)
+        );
+      }
+
+      if (!decoded || !decoded.id) {
+        return next(
+          new AppError("Not authorized, token payload invalid.", 401)
+        );
+      }
+
+      const user = await User.findById(decoded.id).select(
+        "-password -otp -otpExpiry -otpAttempts -otpLockUntil -resetPasswordToken -resetPasswordExpiry"
+      );
+      if (!user) {
+        return next(
+          new AppError(
+            "The user belonging to this token no longer exists.",
+            401
+          )
+        );
+      }
+      if (!user.isVerified) {
+        return next(
+          new AppError(
+            "Please verify your account before accessing this resource.",
+            403
+          )
+        );
+      }
+      req.user = user;
+    } else {
+      req.user = null;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+};
+
 module.exports = {
   protect,
   authorize,
+  optionalAuth,
 };

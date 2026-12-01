@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security Vulnerability (Private Disclosure Only)
+    url: https://github.com/TGW-Innovators/EventBuddy-TGW/blob/main/SECURITY.md
+    about: Do NOT open public issues for security vulnerabilities. Follow SECURITY.md private disclosure instructions.
+  - name: Setup & Troubleshooting Guide
+    url: https://github.com/TGW-Innovators/EventBuddy-TGW/blob/main/SUPPORT.md
+    about: Check SUPPORT.md, README.md, and docs/ENVIRONMENT.md before opening a setup question.
