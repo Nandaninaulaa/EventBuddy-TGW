@@ -334,21 +334,82 @@ router.get("/:id", async (req, res, next) => {
       return next(new AppError("Event not found.", 404));
     }
 
-    // If event is draft or private, only the organizer can view it
-    if (event.status === "draft" || event.visibility === "private") {
+    // Enforce consistent access control for draft, cancelled, and private events
+    if (
+      event.status === "draft" ||
+      event.status === "cancelled" ||
+      event.visibility === "private"
+    ) {
       const jwt = require("jsonwebtoken");
+      const User = require("../models/User");
+      const Registration = require("../models/Registration");
       const authHeader = req.headers.authorization;
-      let isOwner = false;
+      let viewer = null;
 
-      if (authHeader && authHeader.startsWith("Bearer ")) {
+      if (authHeader && authHeader.startsWith("Bearer")) {
+        const rawToken = authHeader.split(" ")[1]?.trim();
+        if (!rawToken || rawToken === "null" || rawToken === "undefined") {
+          return next(new AppError("Not authorized, invalid token provided.", 401));
+        }
         try {
-          const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
-          isOwner = decoded.id === event.organizer._id.toString();
-        } catch (_) { /* invalid token = treat as guest */ }
+          const decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
+          if (decoded?.id) {
+            viewer = await User.findById(decoded.id).select("_id role email isVerified");
+          }
+        } catch (_) {
+          return next(new AppError("Not authorized, token expired or invalid.", 401));
+        }
       }
 
-      if (!isOwner) {
-        return next(new AppError("Access denied to this private event resource.", 403));
+      const verifiedViewer = viewer && viewer.isVerified !== false ? viewer : null;
+      const isAdmin = verifiedViewer?.role === "admin";
+      const organizerId = event.organizer?._id || event.organizer;
+      const isOwner =
+        verifiedViewer &&
+        organizerId &&
+        verifiedViewer._id.toString() === organizerId.toString();
+
+      if (event.status === "draft") {
+        if (!isAdmin && !isOwner) {
+          return next(new AppError("Access denied to this draft event resource.", 403));
+        }
+      } else {
+        const isJudge =
+          verifiedViewer &&
+          Array.isArray(event.judges) &&
+          event.judges.some(
+            (j) =>
+              (j.user && j.user.toString() === verifiedViewer._id.toString()) ||
+              (verifiedViewer.email &&
+                j.email &&
+                j.email.toLowerCase() === verifiedViewer.email.toLowerCase())
+          );
+
+        let isRegistered = false;
+        if (verifiedViewer && !isAdmin && !isOwner && !isJudge) {
+          const reg = await Registration.findOne({
+            event: event._id,
+            $or: [
+              { participant: verifiedViewer._id },
+              { "teamMembers.user": verifiedViewer._id },
+              ...(verifiedViewer.email
+                ? [{ "teamMembers.email": verifiedViewer.email.toLowerCase() }]
+                : []),
+            ],
+            status: "registered",
+          });
+          isRegistered = !!reg;
+        }
+
+        if (!isAdmin && !isOwner && !isJudge && !isRegistered) {
+          const isCancelled = event.status === "cancelled";
+          const msg = isCancelled
+            ? "Forbidden: Cancelled events are only accessible to organizers and confirmed attendees."
+            : "Access denied to this private event resource.";
+          return next(
+            new AppError(msg, isCancelled || verifiedViewer ? 403 : 401)
+          );
+        }
       }
     }
 
@@ -391,6 +452,16 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       { $set: updatedData },
       { new: true, runValidators: true }
     ).populate("organizer", "name email avatar");
+
+    // Reconcile live socket subscriptions against updated status/visibility
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(updatedEvent._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event update:", revErr);
+    }
 
     res.status(200).json({
       success: true,
@@ -445,6 +516,16 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
     // Remove event
     await Event.findByIdAndDelete(req.params.id);
 
+    // Revoke any connected sockets still subscribed to the deleted event or its community
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(req.params.id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event delete:", revErr);
+    }
+
     res.status(200).json({
       success: true,
       message: "Event and all associated tracks, registrations, submissions, forms, responses, and scheduled emails deleted successfully."
@@ -459,8 +540,11 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
 router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, res, next) => {
   try {
     const { status } = req.body;
-    if (!status) {
-      return next(new AppError("Status parameter is required.", 400));
+    const allowedStatuses = ["draft", "published", "ongoing", "completed", "cancelled"];
+    if (!status || !allowedStatuses.includes(status)) {
+      return next(
+        new AppError(`Status must be one of: ${allowedStatuses.join(", ")}`, 400)
+      );
     }
 
     const event = await Event.findById(req.params.id);
@@ -475,6 +559,16 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
 
     event.status = status;
     await event.save();
+
+    // Reconcile live socket subscriptions after status change
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(event._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on event status change:", revErr);
+    }
 
     res.status(200).json({
       success: true,
@@ -686,6 +780,15 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
 
     event.judges = event.judges.filter(j => j.email !== decodeURIComponent(req.params.email));
     await event.save();
+
+    try {
+      const { reconcileEventSockets } = require("../socket");
+      if (typeof reconcileEventSockets === "function") {
+        await reconcileEventSockets(event._id);
+      }
+    } catch (revErr) {
+      console.error("Socket reconciliation error on judge removal:", revErr);
+    }
 
     res.status(200).json({ success: true, judges: event.judges });
   } catch (err) {

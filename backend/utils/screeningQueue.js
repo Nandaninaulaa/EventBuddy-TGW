@@ -116,10 +116,15 @@ class ScreeningQueue {
 
 const queueInstance = new ScreeningQueue();
 
-// Self-bootstrapping: Auto-resume any stuck/pending jobs 5 seconds after server starts
-setTimeout(() => {
-  console.log("[Screening Queue] Starting persistent queue scanner...");
-  queueInstance.processNext();
-}, 5000);
+// Self-bootstrapping: Auto-resume any stuck/pending jobs 5 seconds after server starts (disabled in test runs)
+if (process.env.NODE_ENV !== "test") {
+  const bootTimer = setTimeout(() => {
+    console.log("[Screening Queue] Starting persistent queue scanner...");
+    queueInstance.processNext();
+  }, 5000);
+  if (typeof bootTimer.unref === "function") {
+    bootTimer.unref();
+  }
+}
 
 module.exports = queueInstance;

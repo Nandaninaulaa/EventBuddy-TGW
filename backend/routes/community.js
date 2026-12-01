@@ -21,11 +21,11 @@ const {
  * 3. Confirmed registered participant
  */
 const verifyCommunityEventAccess = async (event, user) => {
-  if (!user) {
+  if (!user || user.isVerified === false) {
     return {
       allowed: false,
       status: 401,
-      message: "Authentication required to access community space.",
+      message: "Verified authentication required to access community space.",
     };
   }
 
@@ -97,7 +97,9 @@ const verifyCommunityEventAccess = async (event, user) => {
     $or: [
       { participant: user._id },
       { "teamMembers.user": user._id },
-      { "teamMembers.email": user.email?.toLowerCase() },
+      ...(user.email
+        ? [{ "teamMembers.email": user.email.toLowerCase() }]
+        : []),
     ],
     status: "registered",
   });

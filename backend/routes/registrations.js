@@ -283,10 +283,15 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       registration.status = "cancelled";
       await registration.save();
 
-      // Revoke real-time socket authorization for cancelled registration
+      // Revoke real-time socket authorization for all affected account-linked members
       try {
-        const { revokeRegistrationAccess } = require("../socket");
-        if (typeof revokeRegistrationAccess === "function") {
+        const {
+          revokeRegistrationAccessForRecord,
+          revokeRegistrationAccess,
+        } = require("../socket");
+        if (typeof revokeRegistrationAccessForRecord === "function") {
+          await revokeRegistrationAccessForRecord(registration);
+        } else if (typeof revokeRegistrationAccess === "function") {
           revokeRegistrationAccess(registration.event, registration.participant);
           if (member.user) {
             revokeRegistrationAccess(registration.event, member.user);
@@ -383,10 +388,15 @@ router.delete(
       registration.status = "cancelled";
       await registration.save();
 
-      // Revoke real-time socket authorization for cancelled registration
+      // Revoke real-time socket authorization for all affected account-linked members
       try {
-        const { revokeRegistrationAccess } = require("../socket");
-        if (typeof revokeRegistrationAccess === "function") {
+        const {
+          revokeRegistrationAccessForRecord,
+          revokeRegistrationAccess,
+        } = require("../socket");
+        if (typeof revokeRegistrationAccessForRecord === "function") {
+          await revokeRegistrationAccessForRecord(registration);
+        } else if (typeof revokeRegistrationAccess === "function") {
           revokeRegistrationAccess(registration.event, req.user.id);
           if (Array.isArray(registration.teamMembers)) {
             for (const m of registration.teamMembers) {

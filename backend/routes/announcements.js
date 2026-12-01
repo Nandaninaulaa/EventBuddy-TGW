@@ -87,16 +87,18 @@ const optionalAuth = async (req, res, next) => {
 const getAnnouncementAudiencesForUser = async (event, user) => {
   if (!event) return [];
 
-  if (user) {
+  const authUser = user && user.isVerified !== false ? user : null;
+
+  if (authUser) {
     // Administrator override
-    if (user.role === "admin") {
+    if (authUser.role === "admin") {
       return ["all", "registered", "shortlisted"];
     }
 
     // Event organizer
     if (
       event.organizer &&
-      event.organizer.toString() === user._id.toString()
+      event.organizer.toString() === authUser._id.toString()
     ) {
       return ["all", "registered", "shortlisted"];
     }
@@ -106,10 +108,10 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
       event.judges &&
       event.judges.some(
         (j) =>
-          (j.user && j.user.toString() === user._id.toString()) ||
-          (user.email &&
+          (j.user && j.user.toString() === authUser._id.toString()) ||
+          (authUser.email &&
             j.email &&
-            j.email.toLowerCase() === user.email.toLowerCase())
+            j.email.toLowerCase() === authUser.email.toLowerCase())
       )
     ) {
       return ["all", "registered", "shortlisted"];
@@ -119,9 +121,11 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
     const registration = await Registration.findOne({
       event: event._id,
       $or: [
-        { participant: user._id },
-        { "teamMembers.user": user._id },
-        { "teamMembers.email": user.email?.toLowerCase() },
+        { participant: authUser._id },
+        { "teamMembers.user": authUser._id },
+        ...(authUser.email
+          ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+          : []),
       ],
       status: "registered",
     });
@@ -133,8 +137,10 @@ const getAnnouncementAudiencesForUser = async (event, user) => {
         $and: [
           {
             $or: [
-              { participant: user._id },
-              { "teamMembers.email": user.email?.toLowerCase() },
+              { participant: authUser._id },
+              ...(authUser.email
+                ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+                : []),
             ],
           },
           {
@@ -255,14 +261,27 @@ router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
       }
     }
 
-    // Status: Cancelled events are not accessible to public guests
-    if (event.status === "cancelled" && !req.user) {
-      return next(
-        new AppError(
-          "Forbidden: Cancelled events are not accessible to public guests.",
-          403
-        )
-      );
+    // Status: Cancelled events are blocked for public guests and unregistered viewers
+    if (event.status === "cancelled") {
+      if (!req.user) {
+        return next(
+          new AppError(
+            "Forbidden: Cancelled events are not accessible to public guests.",
+            403
+          )
+        );
+      }
+
+      const audiences = await getAnnouncementAudiencesForUser(event, req.user);
+      // Unregistered users only get ["all"]; require confirmed registration, judge, organizer, or admin
+      if (audiences.length === 1 && audiences[0] === "all") {
+        return next(
+          new AppError(
+            "Forbidden: Cancelled events are only accessible to organizers and confirmed attendees.",
+            403
+          )
+        );
+      }
     }
 
     // Visibility: Private events require authentication and attendee authorization

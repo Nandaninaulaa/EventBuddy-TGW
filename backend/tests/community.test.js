@@ -187,6 +187,14 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     ],
   };
 
+  const mockOrphanCommunity = {
+    _id: "comm-orphan-104",
+    event: null,
+    name: "Orphan Community",
+    channels: [{ id: "general", name: "general", type: "text" }],
+    members: [],
+  };
+
   const mockMessages = [
     {
       _id: "msg-1",
@@ -279,11 +287,31 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       },
       createdAt: new Date(),
     },
+    {
+      _id: "ann-cancelled-4",
+      event: "event-cancelled-103",
+      title: "Event Cancellation Notice",
+      body: "Regretfully this event has been cancelled.",
+      visibleTo: "all",
+      priority: "urgent",
+      author: {
+        _id: "user-organizer",
+        name: "Organizer User",
+        role: "organizer",
+      },
+      createdAt: new Date(),
+    },
   ];
 
   const mockRegistrations = [
     {
       event: "event-101",
+      participant: "user-registered",
+      teamMembers: [],
+      status: "registered",
+    },
+    {
+      event: "event-cancelled-103",
       participant: "user-registered",
       teamMembers: [],
       status: "registered",
@@ -344,6 +372,7 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     Community.findById = (id) => {
       if (id?.toString() === "comm-101") return makeQuery(mockCommunity);
       if (id?.toString() === "comm-draft-102") return makeQuery(mockDraftCommunity);
+      if (id?.toString() === "comm-orphan-104") return makeQuery(mockOrphanCommunity);
       return makeQuery(null);
     };
     Community.findOne = (query) => {
@@ -504,10 +533,12 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
 
     const communityRouter = require("../routes/community");
     const announcementsRouter = require("../routes/announcements");
+    const eventsRouter = require("../routes/events");
     const { getAnnouncementEmailRecipients } = require("../routes/announcements");
 
     app.use("/api/community", communityRouter);
     app.use("/api/announcements", announcementsRouter);
+    app.use("/api/events", eventsRouter);
 
     app.use((err, req, res, next) => {
       const status = err.statusCode || 500;
@@ -888,5 +919,147 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     assert.strictEqual(check.allowed, false);
     assert.strictEqual(check.status, 403);
     assert.ok(check.reason.includes("Draft events are not accessible"));
+  });
+
+  // =========================================================================
+  // SECTION 5: Phase A Residual Security Consistency Tests (A1, A3, A4)
+  // =========================================================================
+  test("A1 (Shortlist Status Transitions): demotions clear shortlistStatus cleanly without contradictions", () => {
+    const {
+      applySubmissionStatusTransition,
+      isSubmissionShortlisted,
+    } = require("../routes/submissions");
+
+    // Winner preserves shortlisted status
+    const sub = { status: "shortlisted", shortlistStatus: "shortlisted" };
+    let tr = applySubmissionStatusTransition(sub, "winner");
+    assert.strictEqual(sub.status, "winner");
+    assert.strictEqual(sub.shortlistStatus, "shortlisted");
+    assert.strictEqual(tr.lostShortlist, false);
+    assert.strictEqual(isSubmissionShortlisted(sub), true);
+
+    // Winner -> shortlisted keeps eligibility
+    tr = applySubmissionStatusTransition(sub, "shortlisted");
+    assert.strictEqual(sub.shortlistStatus, "shortlisted");
+    assert.strictEqual(tr.lostShortlist, false);
+
+    // Shortlisted -> under_review clears shortlistStatus to pending (not rejected) and signals loss
+    tr = applySubmissionStatusTransition(sub, "under_review");
+    assert.strictEqual(sub.status, "under_review");
+    assert.strictEqual(sub.shortlistStatus, "pending");
+    assert.strictEqual(tr.lostShortlist, true);
+    assert.strictEqual(isSubmissionShortlisted(sub), false);
+
+    // Winner -> submitted clears shortlistStatus to pending and signals loss
+    const winnerSub = { status: "winner", shortlistStatus: "shortlisted" };
+    tr = applySubmissionStatusTransition(winnerSub, "submitted");
+    assert.strictEqual(winnerSub.status, "submitted");
+    assert.strictEqual(winnerSub.shortlistStatus, "pending");
+    assert.strictEqual(tr.lostShortlist, true);
+    assert.strictEqual(isSubmissionShortlisted(winnerSub), false);
+
+    // Shortlisted -> rejected sets shortlistStatus to rejected and signals loss
+    const rejSub = { status: "shortlisted", shortlistStatus: "shortlisted" };
+    tr = applySubmissionStatusTransition(rejSub, "rejected");
+    assert.strictEqual(rejSub.status, "rejected");
+    assert.strictEqual(rejSub.shortlistStatus, "rejected");
+    assert.strictEqual(tr.lostShortlist, true);
+    assert.strictEqual(isSubmissionShortlisted(rejSub), false);
+
+    // Rejected -> winner restores shortlistStatus to shortlisted cleanly
+    tr = applySubmissionStatusTransition(rejSub, "winner");
+    assert.strictEqual(rejSub.shortlistStatus, "shortlisted");
+    assert.strictEqual(isSubmissionShortlisted(rejSub), true);
+  });
+
+  test("A3 (Cancelled Event Policy): blocks authenticated unregistered viewer from cancelled public announcements and event details", async () => {
+    // Announcements: unregistered viewer blocked (403)
+    const annUnreg = await fetch(`${baseUrl}/api/announcements/event/event-cancelled-103`, {
+      headers: getAuthHeader("user-unregistered"),
+    });
+    assert.strictEqual(annUnreg.status, 403);
+
+    // Announcements: confirmed registered attendee allowed (200)
+    const annReg = await fetch(`${baseUrl}/api/announcements/event/event-cancelled-103`, {
+      headers: getAuthHeader("user-registered"),
+    });
+    assert.strictEqual(annReg.status, 200);
+    const annData = await annReg.json();
+    assert.strictEqual(annData.announcements.length, 1);
+
+    // Announcements: organizer allowed (200)
+    const annOrg = await fetch(`${baseUrl}/api/announcements/event/event-cancelled-103`, {
+      headers: getAuthHeader("user-organizer"),
+    });
+    assert.strictEqual(annOrg.status, 200);
+
+    // Event detail: guest blocked (403) & authenticated unregistered blocked (403)
+    const evGuest = await fetch(`${baseUrl}/api/events/event-cancelled-103`);
+    assert.strictEqual(evGuest.status, 403);
+    const evUnreg = await fetch(`${baseUrl}/api/events/event-cancelled-103`, {
+      headers: getAuthHeader("user-unregistered"),
+    });
+    assert.strictEqual(evUnreg.status, 403);
+
+    // Event detail: confirmed attendee & organizer allowed (200)
+    const evReg = await fetch(`${baseUrl}/api/events/event-cancelled-103`, {
+      headers: getAuthHeader("user-registered"),
+    });
+    assert.strictEqual(evReg.status, 200);
+    const evOrg = await fetch(`${baseUrl}/api/events/event-cancelled-103`, {
+      headers: getAuthHeader("user-organizer"),
+    });
+    assert.strictEqual(evOrg.status, 200);
+
+    // Community: confirmed attendee still blocked on cancelled event (403, organizer/admin only)
+    const commReg = await fetch(`${baseUrl}/api/community/event/event-cancelled-103`, {
+      headers: getAuthHeader("user-registered"),
+    });
+    assert.strictEqual(commReg.status, 403);
+  });
+
+  test("A4 (Orphan Community & Protected Boundaries): fails safely when Community has no Event and blocks stale member across all channel endpoints", async () => {
+    const { verifyCommunityChannelAccess } = require("../socket");
+    const orphanRes = await verifyCommunityChannelAccess(
+      "comm-orphan-104",
+      "general",
+      mockUsers["user-admin"]
+    );
+    assert.strictEqual(orphanRes.allowed, false);
+    assert.strictEqual(orphanRes.status, 404);
+    assert.ok(orphanRes.reason.includes("Associated event"));
+
+    // Stale member blocked on message history, message post, and poll creation
+    const msgHistRes = await fetch(
+      `${baseUrl}/api/community/comm-101/channel/general/messages`,
+      { headers: getAuthHeader("user-stale") }
+    );
+    assert.strictEqual(msgHistRes.status, 403);
+
+    const msgPostRes = await fetch(
+      `${baseUrl}/api/community/comm-101/channel/general/messages`,
+      {
+        method: "POST",
+        headers: {
+          ...getAuthHeader("user-stale"),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ content: "Should fail" }),
+      }
+    );
+    assert.strictEqual(msgPostRes.status, 403);
+
+    const pollCreateRes = await fetch(
+      `${baseUrl}/api/community/comm-101/channel/general/polls`,
+      {
+        method: "POST",
+        headers: {
+          ...getAuthHeader("user-stale"),
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ question: "Poll?", options: ["A", "B"] }),
+      }
+    );
+    assert.strictEqual(pollCreateRes.status, 403);
   });
 });

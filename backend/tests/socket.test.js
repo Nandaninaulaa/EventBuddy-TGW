@@ -15,7 +15,10 @@ const {
   verifyEventAccess,
   verifyCommunityChannelAccess,
   revokeRegistrationAccess,
+  revokeRegistrationAccessForRecord,
   revokeShortlistAccess,
+  revokeShortlistAccessForRecord,
+  reconcileEventSockets,
 } = require("../socket/index");
 
 describe("Socket.IO Authorization, Handshake & Room Security Integration Tests", () => {
@@ -69,6 +72,20 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
       role: "participant",
       name: "Bob Unregistered",
       email: "bob@eventbuddy.test",
+      isVerified: true,
+    },
+    "user-teammate1": {
+      _id: "user-teammate1",
+      role: "participant",
+      name: "Dana Teammate",
+      email: "dana@eventbuddy.test",
+      isVerified: true,
+    },
+    "user-teammate2": {
+      _id: "user-teammate2",
+      role: "participant",
+      name: "Evan Teammate",
+      email: "evan@eventbuddy.test",
       isVerified: true,
     },
     "user-unverified": {
@@ -129,6 +146,14 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
       status: "cancelled",
       judges: [],
     },
+    "event-mutable": {
+      _id: "event-mutable",
+      title: "Mutable Lifecycle Event",
+      organizer: "user-organizer",
+      visibility: "public",
+      status: "published",
+      judges: [],
+    },
   };
 
   const mockCommunities = {
@@ -162,29 +187,64 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         return this;
       },
     },
+    "comm-mutable": {
+      _id: "comm-mutable",
+      event: mockEvents["event-mutable"],
+      name: "Mutable Community",
+      channels: [{ id: "general", name: "general", type: "text" }],
+      members: [
+        { user: "user-organizer", role: "admin" },
+        { user: "user-participant", role: "member" },
+      ],
+      save: async function () {
+        return this;
+      },
+    },
   };
 
   const mockRegistrations = [
     {
+      _id: "reg-public-alice",
       event: "event-public",
       participant: "user-participant",
       teamMembers: [],
       status: "registered",
     },
     {
+      _id: "reg-public-shortlisted",
       event: "event-public",
       participant: "user-shortlisted",
       teamMembers: [],
       status: "registered",
     },
     {
+      _id: "reg-public-team",
+      event: "event-public",
+      participant: "user-teammate1",
+      teamMembers: [
+        { name: "Dana Teammate", email: "dana@eventbuddy.test", status: "accepted", user: "user-teammate1" },
+        { name: "Evan Teammate", email: "evan@eventbuddy.test", status: "accepted", user: null },
+        { name: "Unverified", email: "unverified@eventbuddy.test", status: "accepted", user: null },
+      ],
+      status: "registered",
+    },
+    {
+      _id: "reg-private-alice",
       event: "event-private",
       participant: "user-participant",
       teamMembers: [],
       status: "registered",
     },
     {
+      _id: "reg-cancelled-alice",
       event: "event-cancelled",
+      participant: "user-participant",
+      teamMembers: [],
+      status: "registered",
+    },
+    {
+      _id: "reg-mutable-alice",
+      event: "event-mutable",
       participant: "user-participant",
       teamMembers: [],
       status: "registered",
@@ -193,9 +253,21 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
   const mockSubmissions = [
     {
+      _id: "sub-shortlisted-charlie",
       event: "event-public",
       participant: "user-shortlisted",
       teamMembers: [],
+      shortlistStatus: "shortlisted",
+      status: "shortlisted",
+    },
+    {
+      _id: "sub-shortlisted-team",
+      event: "event-public",
+      participant: "user-teammate1",
+      teamMembers: [
+        { name: "Dana Teammate", email: "dana@eventbuddy.test" },
+        { name: "Evan Teammate", email: "evan@eventbuddy.test" },
+      ],
       shortlistStatus: "shortlisted",
       status: "shortlisted",
     },
@@ -211,6 +283,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
   // Original Mongoose methods for restoration
   const originalUserFindById = User.findById;
+  const originalUserFind = User.find;
   const originalEventFindById = Event.findById;
   const originalCommunityFindById = Community.findById;
   const originalCommunityFindOne = Community.findOne;
@@ -219,6 +292,14 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
   before(async () => {
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
+    User.find = (filter) => {
+      const list = Object.values(mockUsers).filter((u) => {
+        if (filter?.isVerified !== undefined && u.isVerified !== filter.isVerified) return false;
+        if (filter?.email?.$in && !filter.email.$in.includes(u.email?.toLowerCase())) return false;
+        return true;
+      });
+      return makeQuery(list);
+    };
     Event.findById = (id) => makeQuery(mockEvents[id?.toString()] || null);
     Community.findById = (id) => makeQuery(mockCommunities[id?.toString()] || null);
     Community.findOne = (query) => {
@@ -233,13 +314,21 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     };
     Registration.findOne = (filter) => {
       const match = mockRegistrations.find((r) => {
+        if (filter._id?.$ne && r._id === filter._id.$ne.toString()) return false;
         if (filter.event && filter.event.toString() !== r.event.toString()) return false;
         if (filter.status && typeof filter.status === "string" && filter.status !== r.status) return false;
         if (filter.$or) {
           const userMatches = filter.$or.some((clause) => {
             if (clause.participant && clause.participant.toString() === r.participant.toString()) return true;
             if (clause["teamMembers.user"] && r.teamMembers.some((m) => m.user?.toString() === clause["teamMembers.user"].toString())) return true;
-            if (clause["teamMembers.email"] && r.teamMembers.some((m) => m.email?.toLowerCase() === clause["teamMembers.email"].toLowerCase())) return true;
+            if (clause["teamMembers.email"]) {
+              if (typeof clause["teamMembers.email"] === "string") {
+                return r.teamMembers.some((m) => m.email?.toLowerCase() === clause["teamMembers.email"].toLowerCase());
+              }
+              if (Array.isArray(clause["teamMembers.email"].$in)) {
+                return r.teamMembers.some((m) => clause["teamMembers.email"].$in.includes(m.email?.toLowerCase()));
+              }
+            }
             return false;
           });
           if (!userMatches) return false;
@@ -251,11 +340,16 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
     Submission.findOne = (filter) => {
       const match = mockSubmissions.find((s) => {
+        if (filter._id?.$ne && s._id === filter._id.$ne.toString()) return false;
         if (filter.event && filter.event.toString() !== s.event.toString()) return false;
         if (filter.$and) {
-          const participantMatch = filter.$and[0]?.$or?.some(
-            (c) => c.participant && c.participant.toString() === s.participant.toString()
-          );
+          const participantMatch = filter.$and[0]?.$or?.some((c) => {
+            if (c.participant && c.participant.toString() === s.participant.toString()) return true;
+            if (c["teamMembers.email"] && Array.isArray(s.teamMembers)) {
+              return s.teamMembers.some((tm) => tm.email?.toLowerCase() === c["teamMembers.email"].toLowerCase());
+            }
+            return false;
+          });
           const statusMatch = filter.$and[1]?.$or?.some(
             (c) => c.shortlistStatus === s.shortlistStatus || (c.status && c.status.$in?.includes(s.status))
           );
@@ -280,6 +374,7 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
 
   after(async () => {
     User.findById = originalUserFindById;
+    User.find = originalUserFind;
     Event.findById = originalEventFindById;
     Community.findById = originalCommunityFindById;
     Community.findOne = originalCommunityFindOne;
@@ -913,6 +1008,243 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         setTimeout(() => {
           revokeShortlistAccess("event-public", "user-shortlisted");
         }, 50);
+      });
+    });
+  });
+
+  // =========================================================================
+  // SECTION 7: Phase A Team Revocation, Event Lifecycle Reconciliation & Typing
+  // =========================================================================
+  test("A2 (Team Registration Revocation): revokes all account-linked team members while preserving public viewing & unaffected users", (t, done) => {
+    const teamReg = mockRegistrations.find((r) => r._id === "reg-public-team");
+    const cLeader = createClient({ token: generateToken("user-teammate1", "participant") });
+
+    cLeader.on("connect", () => {
+      cLeader.emit("join_event", "event-public", () => {
+        cLeader.emit("join_channel", { communityId: "comm-public", channelId: "general" }, () => {
+          const cMate = createClient({ token: generateToken("user-teammate2", "participant") });
+
+          cMate.on("connect", () => {
+            cMate.emit("join_event", "event-public", () => {
+              cMate.emit("join_channel", { communityId: "comm-public", channelId: "general" }, () => {
+                const cUnaffected = createClient({ token: generateToken("user-participant", "participant") });
+
+                cUnaffected.on("connect", () => {
+                  cUnaffected.emit("join_event", "event-public", () => {
+                    let leaderRevoked = false;
+                    let mateRevoked = false;
+                    let unaffectedRevoked = false;
+
+                    cLeader.on("access_revoked", (p) => {
+                      if (p.reason === "registration_revoked") leaderRevoked = true;
+                    });
+                    cMate.on("access_revoked", (p) => {
+                      if (p.reason === "registration_revoked") mateRevoked = true;
+                    });
+                    cUnaffected.on("access_revoked", () => {
+                      unaffectedRevoked = true;
+                    });
+
+                    // Simulate registration cancellation & revoke record
+                    teamReg.status = "cancelled";
+                    revokeRegistrationAccessForRecord(teamReg).then(() => {
+                      let leaderReceivedReg = false;
+                      let leaderReceivedPublic = false;
+                      let mateReceivedReg = false;
+                      let unaffectedReceivedReg = false;
+
+                      cLeader.on("announcement_live", (d) => {
+                        if (d.visibleTo === "registered") leaderReceivedReg = true;
+                        if (d.visibleTo === "all") leaderReceivedPublic = true;
+                      });
+                      cMate.on("announcement_live", (d) => {
+                        if (d.visibleTo === "registered") mateReceivedReg = true;
+                      });
+                      cUnaffected.on("announcement_live", (d) => {
+                        if (d.visibleTo === "registered") unaffectedReceivedReg = true;
+                      });
+
+                      const org = createClient({ token: generateToken("user-organizer", "organizer") });
+                      org.on("connect", () => {
+                        org.emit("announcement_push", {
+                          eventId: "event-public",
+                          title: "Registered Broadcast",
+                          visibleTo: "registered",
+                        });
+                        org.emit("announcement_push", {
+                          eventId: "event-public",
+                          title: "Public Broadcast",
+                          visibleTo: "all",
+                        });
+
+                        setTimeout(() => {
+                          teamReg.status = "registered";
+                          assert.strictEqual(leaderRevoked, true);
+                          assert.strictEqual(mateRevoked, true);
+                          assert.strictEqual(unaffectedRevoked, false);
+                          assert.strictEqual(leaderReceivedReg, false);
+                          assert.strictEqual(mateReceivedReg, false);
+                          // Public viewing MUST be preserved on public event
+                          assert.strictEqual(leaderReceivedPublic, true);
+                          // Unaffected registered user still receives registered broadcasts
+                          assert.strictEqual(unaffectedReceivedReg, true);
+
+                          org.disconnect();
+                          cUnaffected.disconnect();
+                          cMate.disconnect();
+                          cLeader.disconnect();
+                          done();
+                        }, 180);
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  });
+
+  test("A2 (Team Shortlist Revocation): revokes shortlisted room for all team members while preserving registered & unaffected finalists", (t, done) => {
+    const teamSub = mockSubmissions.find((s) => s._id === "sub-shortlisted-team");
+    const cLeader = createClient({ token: generateToken("user-teammate1", "participant") });
+
+    cLeader.on("connect", () => {
+      cLeader.emit("join_event", "event-public", (r1) => {
+        assert.ok(r1.audiences.includes("shortlisted"));
+        const cMate = createClient({ token: generateToken("user-teammate2", "participant") });
+
+        cMate.on("connect", () => {
+          cMate.emit("join_event", "event-public", (r2) => {
+            assert.ok(r2.audiences.includes("shortlisted"));
+            const cOtherFinalist = createClient({ token: generateToken("user-shortlisted", "participant") });
+
+            cOtherFinalist.on("connect", () => {
+              cOtherFinalist.emit("join_event", "event-public", () => {
+                teamSub.status = "under_review";
+                teamSub.shortlistStatus = "pending";
+
+                revokeShortlistAccessForRecord(teamSub).then(() => {
+                  let leaderShort = false;
+                  let leaderReg = false;
+                  let mateShort = false;
+                  let otherShort = false;
+
+                  cLeader.on("announcement_live", (d) => {
+                    if (d.visibleTo === "shortlisted") leaderShort = true;
+                    if (d.visibleTo === "registered") leaderReg = true;
+                  });
+                  cMate.on("announcement_live", (d) => {
+                    if (d.visibleTo === "shortlisted") mateShort = true;
+                  });
+                  cOtherFinalist.on("announcement_live", (d) => {
+                    if (d.visibleTo === "shortlisted") otherShort = true;
+                  });
+
+                  const org = createClient({ token: generateToken("user-organizer", "organizer") });
+                  org.on("connect", () => {
+                    org.emit("announcement_push", {
+                      eventId: "event-public",
+                      title: "Finalist Briefing",
+                      visibleTo: "shortlisted",
+                    });
+                    org.emit("announcement_push", {
+                      eventId: "event-public",
+                      title: "Registered Update",
+                      visibleTo: "registered",
+                    });
+
+                    setTimeout(() => {
+                      teamSub.status = "shortlisted";
+                      teamSub.shortlistStatus = "shortlisted";
+
+                      assert.strictEqual(leaderShort, false);
+                      assert.strictEqual(mateShort, false);
+                      assert.strictEqual(leaderReg, true);
+                      assert.strictEqual(otherShort, true);
+
+                      org.disconnect();
+                      cOtherFinalist.disconnect();
+                      cMate.disconnect();
+                      cLeader.disconnect();
+                      done();
+                    }, 180);
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  });
+
+  test("A3 (Cancelled Event Policy): BLOCKS authenticated unregistered user from joining cancelled event room", (t, done) => {
+    const client = createClient({ token: generateToken("user-unregistered", "participant") });
+    client.on("connect", () => {
+      client.on("socket_error", (err) => {
+        assert.ok(err.message.includes("Cancelled events are only accessible"));
+        client.disconnect();
+        done();
+      });
+      client.emit("join_event", "event-cancelled");
+    });
+  });
+
+  test("A3 (Live Reconciliation): event status change to draft revokes active guest & participant rooms while keeping organizer", (t, done) => {
+    const guest = createClient({});
+
+    guest.on("connect", () => {
+      guest.emit("join_event", "event-mutable", () => {
+        const org = createClient({ token: generateToken("user-organizer", "organizer") });
+        org.on("connect", () => {
+          org.emit("join_event", "event-mutable", () => {
+            let guestRevoked = false;
+            let orgRevoked = false;
+            guest.on("access_revoked", () => {
+              guestRevoked = true;
+            });
+            org.on("access_revoked", () => {
+              orgRevoked = true;
+            });
+
+            // Transition mutable event to draft
+            mockEvents["event-mutable"].status = "draft";
+            reconcileEventSockets("event-mutable").then(() => {
+              setTimeout(() => {
+                mockEvents["event-mutable"].status = "published";
+                assert.strictEqual(guestRevoked, true);
+                assert.strictEqual(orgRevoked, false);
+                org.disconnect();
+                guest.disconnect();
+                done();
+              }, 80);
+            });
+          });
+        });
+      });
+    });
+  });
+
+  test("A4 (Typing Live Re-Verification): revokes typing permission when registration becomes cancelled mid-session", (t, done) => {
+    const reg = mockRegistrations.find((r) => r._id === "reg-mutable-alice");
+    const client = createClient({ token: generateToken("user-participant", "participant") });
+
+    client.on("connect", () => {
+      client.emit("join_channel", { communityId: "comm-mutable", channelId: "general" }, () => {
+        // Registration cancelled in DB without emitting leave_channel
+        reg.status = "cancelled";
+
+        client.on("socket_error", (err) => {
+          reg.status = "registered";
+          assert.ok(err.message.includes("Forbidden") || err.message.includes("revoked"));
+          client.disconnect();
+          done();
+        });
+
+        client.emit("typing", { channelId: "comm-mutable_general" });
       });
     });
   });

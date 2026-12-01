@@ -12,6 +12,47 @@ const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const { sendMailHelper } = require("../utils/emailService");
 
+const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
+
+/**
+ * Returns true if the submission qualifies its participant/team as shortlisted.
+ */
+const isSubmissionShortlisted = (submission) => {
+  if (!submission) return false;
+  return (
+    submission.shortlistStatus === "shortlisted" ||
+    SHORTLIST_QUALIFYING_STATUSES.has(submission.status)
+  );
+};
+
+/**
+ * Transitions submission.status and synchronizes submission.shortlistStatus
+ * consistently without contradictions:
+ * - "shortlisted" or "winner" -> shortlistStatus = "shortlisted"
+ * - "rejected" -> shortlistStatus = "rejected"
+ * - other review/screening states -> shortlistStatus = "pending"
+ * Returns transition metadata indicating whether shortlist eligibility was lost.
+ */
+const applySubmissionStatusTransition = (submission, nextStatus) => {
+  const wasShortlisted = isSubmissionShortlisted(submission);
+  submission.status = nextStatus;
+
+  if (SHORTLIST_QUALIFYING_STATUSES.has(nextStatus)) {
+    submission.shortlistStatus = "shortlisted";
+  } else if (nextStatus === "rejected") {
+    submission.shortlistStatus = "rejected";
+  } else {
+    submission.shortlistStatus = "pending";
+  }
+
+  const isNowShortlisted = isSubmissionShortlisted(submission);
+  return {
+    wasShortlisted,
+    isNowShortlisted,
+    lostShortlist: wasShortlisted && !isNowShortlisted,
+  };
+};
+
 // Lazy load export libraries
 let ExcelJS = null;
 let PDFDocument = null;
@@ -300,8 +341,22 @@ router.post(
         submission.aiAnalysis.screeningHistory.push(historyItem);
       }
 
-      submission.status = "screening_pending";
+      const transition = applySubmissionStatusTransition(
+        submission,
+        "screening_pending"
+      );
       await submission.save();
+
+      if (transition.lostShortlist) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on screen reset:", revErr);
+        }
+      }
 
       screeningQueue.enqueue(submission._id);
 
@@ -342,8 +397,22 @@ router.post(
       }
 
       // Reset fields and set to screening pending
-      submission.status = "screening_pending";
+      const transition = applySubmissionStatusTransition(
+        submission,
+        "screening_pending"
+      );
       await submission.save();
+
+      if (transition.lostShortlist) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on screen reset:", revErr);
+        }
+      }
 
       // Enqueue for processing
       screeningQueue.enqueue(submission._id);
@@ -389,7 +458,11 @@ router.post(
       if (updateStatus) {
         // Bulk update shortlist status: matched submissions shortlisted, unmatched rejected
         const matchedIds = shortlistResult.shortlistedIds;
-        
+        const matchedSet = new Set(matchedIds.map((id) => id.toString()));
+        const demotedSubmissions = submissions.filter(
+          (s) => isSubmissionShortlisted(s) && !matchedSet.has(s._id.toString())
+        );
+
         await Submission.updateMany(
           { event: event._id, _id: { $in: matchedIds } },
           { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
@@ -399,6 +472,19 @@ router.post(
           { event: event._id, _id: { $nin: matchedIds } },
           { $set: { shortlistStatus: "rejected", status: "rejected" } }
         );
+
+        if (demotedSubmissions.length > 0) {
+          try {
+            const { revokeShortlistAccessForRecord } = require("../socket");
+            if (typeof revokeShortlistAccessForRecord === "function") {
+              for (const demoted of demotedSubmissions) {
+                await revokeShortlistAccessForRecord(demoted);
+              }
+            }
+          } catch (revErr) {
+            console.error("Socket revocation error on AI shortlist update:", revErr);
+          }
+        }
       }
 
       // Refetch matches to return fresh status values
@@ -560,35 +646,29 @@ router.put(
         return next(new AppError("Not authorized to grade this submission.", 403));
       }
 
-      const wasShortlisted =
-        submission.shortlistStatus === "shortlisted" ||
-        submission.status === "shortlisted" ||
-        submission.status === "winner";
-
-      submission.status = status;
-      // Mirror to shortlistStatus if applicable
-      if (status === "shortlisted") submission.shortlistStatus = "shortlisted";
-      if (status === "rejected") submission.shortlistStatus = "rejected";
-
+      const transition = applySubmissionStatusTransition(submission, status);
       await submission.save();
 
-      const isNowShortlisted =
-        submission.shortlistStatus === "shortlisted" ||
-        submission.status === "shortlisted" ||
-        submission.status === "winner";
-
-      // Revoke shortlist socket access if participant lost shortlisted status
-      if (wasShortlisted && !isNowShortlisted) {
+      // Revoke shortlist socket access if participant/team lost shortlisted eligibility
+      if (transition.lostShortlist) {
         try {
-          const { revokeShortlistAccess } = require("../socket");
-          if (typeof revokeShortlistAccess === "function") {
+          const {
+            revokeShortlistAccessForRecord,
+            revokeShortlistAccess,
+          } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          } else if (typeof revokeShortlistAccess === "function") {
             const eventId = submission.event._id || submission.event;
             const participantId =
               submission.participant._id || submission.participant;
             revokeShortlistAccess(eventId, participantId);
           }
         } catch (revErr) {
-          console.error("Socket revocation error on submission unshortlist:", revErr);
+          console.error(
+            "Socket revocation error on submission unshortlist:",
+            revErr
+          );
         }
       }
 
@@ -628,10 +708,23 @@ router.delete(
         return next(new AppError("Not authorized to delete this submission.", 403));
       }
 
+      const wasShortlisted = isSubmissionShortlisted(submission);
+
       // Delete file from storage
       await storageService.delete(submission.fileUrl);
 
       await Submission.findByIdAndDelete(req.params.id);
+
+      if (wasShortlisted) {
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            await revokeShortlistAccessForRecord(submission);
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on submission delete:", revErr);
+        }
+      }
 
       res.status(200).json({
         success: true,
@@ -871,3 +964,5 @@ router.get("/event/:eventId/analytics", protect, authorize("organizer", "admin")
 });
 
 module.exports = router;
+module.exports.isSubmissionShortlisted = isSubmissionShortlisted;
+module.exports.applySubmissionStatusTransition = applySubmissionStatusTransition;

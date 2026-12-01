@@ -9,12 +9,44 @@ const Submission = require("../models/Submission");
 let io = null;
 
 /**
+ * Checks whether an authenticated user has organizer, administrator, or
+ * assigned-judge privileges for a specific event.
+ */
+const isPrivilegedEventUser = (event, user) => {
+  if (!user || user.isVerified === false) return false;
+  if (user.role === "admin") return true;
+  if (!event) return false;
+
+  if (
+    event.organizer &&
+    event.organizer.toString() === user._id.toString()
+  ) {
+    return true;
+  }
+
+  if (
+    Array.isArray(event.judges) &&
+    event.judges.some(
+      (j) =>
+        (j.user && j.user.toString() === user._id.toString()) ||
+        (user.email &&
+          j.email &&
+          j.email.toLowerCase() === user.email.toLowerCase())
+    )
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
  * Validates resource-level ownership for privileged event operations.
  * System administrators are permitted across all events.
  * Organizers must match the event's organizer ID.
  */
 const verifyEventOwnership = async (eventId, user) => {
-  if (!eventId || !user) return false;
+  if (!eventId || !user || user.isVerified === false) return false;
   if (user.role === "admin") return true;
 
   try {
@@ -27,17 +59,154 @@ const verifyEventOwnership = async (eventId, user) => {
 };
 
 /**
+ * Resolves a deduplicated list of verified user IDs matching a set of emails
+ * via the User model. Unverified emails are ignored.
+ */
+const resolveVerifiedUserIdsFromEmails = async (emails = []) => {
+  const cleanEmails = [
+    ...new Set(
+      (Array.isArray(emails) ? emails : [])
+        .filter((e) => typeof e === "string" && e.trim().length > 0)
+        .map((e) => e.trim().toLowerCase())
+    ),
+  ];
+
+  if (cleanEmails.length === 0 || typeof User.find !== "function") {
+    return [];
+  }
+
+  try {
+    const users = await User.find({
+      email: { $in: cleanEmails },
+      isVerified: true,
+    }).select("_id");
+
+    if (!Array.isArray(users)) return [];
+    return users
+      .filter((u) => u && u._id)
+      .map((u) => u._id.toString());
+  } catch (err) {
+    console.error("[Socket.io] resolveVerifiedUserIdsFromEmails error:", err);
+    return [];
+  }
+};
+
+/**
+ * Resolves deduplicated account-linked User IDs affected by a Registration record.
+ */
+const resolveRegistrationAffectedUserIds = async (registration) => {
+  if (!registration) return [];
+
+  const ids = new Set();
+  if (registration.participant) {
+    ids.add(
+      (registration.participant._id || registration.participant).toString()
+    );
+  }
+
+  const unlinkedEmails = [];
+  if (Array.isArray(registration.teamMembers)) {
+    for (const member of registration.teamMembers) {
+      if (!member) continue;
+      if (member.user) {
+        ids.add((member.user._id || member.user).toString());
+      } else if (member.email) {
+        unlinkedEmails.push(member.email);
+      }
+    }
+  }
+
+  const resolvedFromEmails = await resolveVerifiedUserIdsFromEmails(
+    unlinkedEmails
+  );
+  for (const uid of resolvedFromEmails) {
+    ids.add(uid);
+  }
+
+  return Array.from(ids);
+};
+
+/**
+ * Resolves deduplicated account-linked User IDs affected by a Submission record.
+ * Uses Submission.participant, linked Registration teammates, and verified User accounts.
+ */
+const resolveSubmissionAffectedUserIds = async (submission) => {
+  if (!submission) return [];
+
+  const ids = new Set();
+  const eventId = submission.event?._id || submission.event;
+
+  if (submission.participant) {
+    ids.add((submission.participant._id || submission.participant).toString());
+  }
+
+  const teamEmails = [];
+  if (Array.isArray(submission.teamMembers)) {
+    for (const tm of submission.teamMembers) {
+      if (tm && tm.user) {
+        ids.add((tm.user._id || tm.user).toString());
+      } else if (tm && tm.email) {
+        teamEmails.push(tm.email.toLowerCase());
+      }
+    }
+  }
+
+  // Cross-reference linked Registration record if present to pick up linked member.user IDs
+  if (eventId && typeof Registration.findOne === "function") {
+    try {
+      const regOrClauses = [];
+      if (submission.participant) {
+        regOrClauses.push({
+          participant: submission.participant._id || submission.participant,
+        });
+      }
+      if (teamEmails.length > 0) {
+        regOrClauses.push({ "teamMembers.email": { $in: teamEmails } });
+      }
+      if (regOrClauses.length > 0) {
+        const reg = await Registration.findOne({
+          event: eventId,
+          $or: regOrClauses,
+        });
+        if (reg && Array.isArray(reg.teamMembers)) {
+          for (const tm of reg.teamMembers) {
+            if (tm && tm.user) {
+              ids.add((tm.user._id || tm.user).toString());
+            } else if (tm && tm.email) {
+              teamEmails.push(tm.email.toLowerCase());
+            }
+          }
+        }
+      }
+    } catch (err) {
+      console.error("[Socket.io] Registration lookup in resolveSubmissionAffectedUserIds:", err);
+    }
+  }
+
+  const resolvedFromEmails = await resolveVerifiedUserIdsFromEmails(teamEmails);
+  for (const uid of resolvedFromEmails) {
+    ids.add(uid);
+  }
+
+  return Array.from(ids);
+};
+
+/**
  * Validates whether a user (or guest) is authorized to access an event room
  * and determines their eligible announcement delivery audience tiers.
  * - Draft events: strictly restricted to organizers and administrators.
- * - Cancelled events: blocked for public guests; organizers and confirmed attendees can view status.
- * - Private events: strictly require authorization (admin, organizer, judge, or registered participant).
+ * - Cancelled events: blocked for public guests and unregistered viewers;
+ *   organizers, admins, assigned judges, and confirmed attendees retain read access.
+ * - Private events: strictly require authorization (admin, organizer, judge, or confirmed attendee).
  * - Public events (published/ongoing/completed): public guests and viewers have read-only access.
  */
 const verifyEventAccess = async (eventId, user) => {
   if (!eventId) {
     return { allowed: false, reason: "Event ID is required." };
   }
+
+  // Do not treat unverified user objects as authenticated identities
+  const authUser = user && user.isVerified !== false ? user : null;
 
   try {
     const event = await Event.findById(eventId).select(
@@ -51,14 +220,14 @@ const verifyEventAccess = async (eventId, user) => {
     // Status Rule: Draft events can only be viewed by organizer or admin
     if (event.status === "draft") {
       if (
-        user &&
-        (user.role === "admin" ||
+        authUser &&
+        (authUser.role === "admin" ||
           (event.organizer &&
-            event.organizer.toString() === user._id.toString()))
+            event.organizer.toString() === authUser._id.toString()))
       ) {
         return {
           allowed: true,
-          role: user.role === "admin" ? "admin" : "organizer",
+          role: authUser.role === "admin" ? "admin" : "organizer",
           event,
           audiences: ["all", "registered", "shortlisted"],
         };
@@ -66,54 +235,109 @@ const verifyEventAccess = async (eventId, user) => {
       return { allowed: false, reason: "Draft events are not accessible." };
     }
 
-    // Status Rule: Cancelled events are not accessible to public guests
+    // Status Rule: Cancelled events are blocked for public guests and unregistered viewers
     if (event.status === "cancelled") {
-      if (!user) {
+      if (!authUser) {
         return {
           allowed: false,
           reason: "Cancelled events are not accessible to public guests.",
         };
       }
 
-      // Admin or event organizer access
-      if (
-        user.role === "admin" ||
-        (event.organizer && event.organizer.toString() === user._id.toString())
-      ) {
+      if (authUser.role === "admin") {
         return {
           allowed: true,
-          role: user.role === "admin" ? "admin" : "organizer",
+          role: "admin",
           event,
           audiences: ["all", "registered", "shortlisted"],
         };
       }
 
-      // Check if user has an active/cancellation record
+      if (
+        event.organizer &&
+        event.organizer.toString() === authUser._id.toString()
+      ) {
+        return {
+          allowed: true,
+          role: "organizer",
+          event,
+          audiences: ["all", "registered", "shortlisted"],
+        };
+      }
+
+      if (
+        Array.isArray(event.judges) &&
+        event.judges.some(
+          (j) =>
+            (j.user && j.user.toString() === authUser._id.toString()) ||
+            (authUser.email &&
+              j.email &&
+              j.email.toLowerCase() === authUser.email.toLowerCase())
+        )
+      ) {
+        return {
+          allowed: true,
+          role: "judge",
+          event,
+          audiences: ["all", "registered", "shortlisted"],
+        };
+      }
+
+      // Only confirmed active registrations (not self-cancelled) retain read access for cancelled notice
       const registration = await Registration.findOne({
         event: event._id,
         $or: [
-          { participant: user._id },
-          { "teamMembers.user": user._id },
-          { "teamMembers.email": user.email?.toLowerCase() },
+          { participant: authUser._id },
+          { "teamMembers.user": authUser._id },
+          ...(authUser.email
+            ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+            : []),
         ],
-        status: { $in: ["registered", "cancelled"] },
+        status: "registered",
       });
 
       if (registration) {
+        const shortlisted = await Submission.findOne({
+          event: event._id,
+          $and: [
+            {
+              $or: [
+                { participant: authUser._id },
+                ...(authUser.email
+                  ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+                  : []),
+              ],
+            },
+            {
+              $or: [
+                { shortlistStatus: "shortlisted" },
+                { status: { $in: ["shortlisted", "winner"] } },
+              ],
+            },
+          ],
+        });
+
         return {
           allowed: true,
           role: "participant",
           event,
           registration,
-          audiences: ["all", "registered"],
+          isShortlisted: !!shortlisted,
+          audiences: shortlisted
+            ? ["all", "registered", "shortlisted"]
+            : ["all", "registered"],
         };
       }
 
-      return { allowed: false, reason: "This event has been cancelled." };
+      return {
+        allowed: false,
+        reason:
+          "Forbidden: Cancelled events are only accessible to organizers and confirmed attendees.",
+      };
     }
 
     // System administrator access
-    if (user && user.role === "admin") {
+    if (authUser && authUser.role === "admin") {
       return {
         allowed: true,
         role: "admin",
@@ -124,9 +348,9 @@ const verifyEventAccess = async (eventId, user) => {
 
     // Event organizer access
     if (
-      user &&
+      authUser &&
       event.organizer &&
-      event.organizer.toString() === user._id.toString()
+      event.organizer.toString() === authUser._id.toString()
     ) {
       return {
         allowed: true,
@@ -138,14 +362,14 @@ const verifyEventAccess = async (eventId, user) => {
 
     // Assigned judge panel access
     if (
-      user &&
-      event.judges &&
+      authUser &&
+      Array.isArray(event.judges) &&
       event.judges.some(
         (j) =>
-          (j.user && j.user.toString() === user._id.toString()) ||
-          (user.email &&
+          (j.user && j.user.toString() === authUser._id.toString()) ||
+          (authUser.email &&
             j.email &&
-            j.email.toLowerCase() === user.email.toLowerCase())
+            j.email.toLowerCase() === authUser.email.toLowerCase())
       )
     ) {
       return {
@@ -157,13 +381,15 @@ const verifyEventAccess = async (eventId, user) => {
     }
 
     // Registered participant access
-    if (user) {
+    if (authUser) {
       const registration = await Registration.findOne({
         event: event._id,
         $or: [
-          { participant: user._id },
-          { "teamMembers.user": user._id },
-          { "teamMembers.email": user.email?.toLowerCase() },
+          { participant: authUser._id },
+          { "teamMembers.user": authUser._id },
+          ...(authUser.email
+            ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+            : []),
         ],
         status: "registered",
       });
@@ -175,8 +401,10 @@ const verifyEventAccess = async (eventId, user) => {
           $and: [
             {
               $or: [
-                { participant: user._id },
-                { "teamMembers.email": user.email?.toLowerCase() },
+                { participant: authUser._id },
+                ...(authUser.email
+                  ? [{ "teamMembers.email": authUser.email.toLowerCase() }]
+                  : []),
               ],
             },
             {
@@ -203,11 +431,11 @@ const verifyEventAccess = async (eventId, user) => {
       }
     }
 
-    // Public event access (read-only live timer & public announcements)
+    // Public event access (published/ongoing/completed): read-only live timer & public announcements
     if (event.visibility === "public") {
       return {
         allowed: true,
-        role: user ? "viewer" : "guest",
+        role: authUser ? "viewer" : "guest",
         event,
         isPublicView: true,
         audiences: ["all"],
@@ -217,7 +445,7 @@ const verifyEventAccess = async (eventId, user) => {
     // Private event and user is not registered / authorized
     return {
       allowed: false,
-      reason: user
+      reason: authUser
         ? "Forbidden: You are not registered for this private event."
         : "Unauthorized: Authentication required to access private events.",
     };
@@ -228,21 +456,23 @@ const verifyEventAccess = async (eventId, user) => {
 };
 
 /**
- * Validates whether a user is authorized to join a community channel.
- * Community channels are interactive spaces that require an authenticated user.
+ * Validates whether a user is authorized to join/participate in a community channel.
+ * Community channels are interactive spaces that require an authenticated, verified user.
  * Access requires:
- * 1. Draft check enforced before any member shortcuts.
- * 2. Admin or event organizer access preserved.
- * 3. Assigned judge access preserved.
- * 4. Active, confirmed registration required for all participants.
+ * 1. Valid populated associated Event (fails safely if missing/deleted).
+ * 2. Draft check enforced before any member shortcuts (organizer & admin only).
+ * 3. Cancelled check enforced (organizer & admin only for community space).
+ * 4. Admin, event organizer, or assigned judge access preserved.
+ * 5. Active, confirmed registration required for all participants.
  *    (Stale community membership records cannot bypass cancelled/waitlisted registration).
  */
 const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
-  if (!user) {
+  if (!user || user.isVerified === false) {
     return {
       allowed: false,
       status: 401,
-      reason: "Unauthorized: Authentication required to access community channels.",
+      reason:
+        "Unauthorized: Verified authentication required to access community channels.",
     };
   }
 
@@ -264,9 +494,18 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       return { allowed: false, status: 404, reason: "Community not found." };
     }
 
+    // 0. Guard against orphan community with missing/deleted Event
+    if (!community.event || !community.event._id) {
+      return {
+        allowed: false,
+        status: 404,
+        reason: "Associated event for this community was not found.",
+      };
+    }
+
     // 1. Status Check: Draft events restricted strictly to organizer and administrator
     // MUST be enforced before any membership shortcuts
-    if (community.event && community.event.status === "draft") {
+    if (community.event.status === "draft") {
       const isOrganizer =
         community.event.organizer &&
         community.event.organizer.toString() === user._id.toString();
@@ -280,8 +519,8 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       }
     }
 
-    // 2. Status Check: Cancelled events restricted to administrative review
-    if (community.event && community.event.status === "cancelled") {
+    // 2. Status Check: Cancelled event community channels restricted to administrative review
+    if (community.event.status === "cancelled") {
       const isOrganizer =
         community.event.organizer &&
         community.event.organizer.toString() === user._id.toString();
@@ -315,7 +554,6 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 
     // 4. Event organizer override
     if (
-      community.event &&
       community.event.organizer &&
       community.event.organizer.toString() === user._id.toString()
     ) {
@@ -324,8 +562,7 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 
     // 5. Assigned judge panel override
     const isJudge =
-      community.event &&
-      community.event.judges &&
+      Array.isArray(community.event.judges) &&
       community.event.judges.some(
         (j) =>
           (j.user && j.user.toString() === user._id.toString()) ||
@@ -346,7 +583,9 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
       $or: [
         { participant: user._id },
         { "teamMembers.user": user._id },
-        { "teamMembers.email": user.email?.toLowerCase() },
+        ...(user.email
+          ? [{ "teamMembers.email": user.email.toLowerCase() }]
+          : []),
       ],
       status: "registered",
     });
@@ -388,44 +627,98 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 };
 
 /**
- * Real-time socket revocation: Removes a user's active sockets from restricted
- * event and community rooms upon cancellation or loss of eligibility.
+ * Helper to clear a socket from community channel rooms and metadata for a Community.
  */
-const revokeRegistrationAccess = async (eventId, userId) => {
-  if (!io || !eventId || !userId) return;
+const leaveSocketCommunityRooms = (socket, community) => {
+  if (!socket || !community) return false;
+  const commId = community._id.toString();
+  let removed = socket.rooms.has(`community_${commId}`);
+  socket.leave(`community_${commId}`);
+
+  if (Array.isArray(community.channels)) {
+    for (const ch of community.channels) {
+      const rName = `channel_${commId}_${ch.id}`;
+      if (socket.rooms.has(rName) || socket.authorizedChannels?.has(rName)) {
+        removed = true;
+      }
+      socket.leave(rName);
+      socket.authorizedChannels?.delete(rName);
+      socket.authorizedChannelMeta?.delete(rName);
+    }
+  }
+  return removed;
+};
+
+/**
+ * Real-time socket revocation: Removes target user(s)' active sockets from
+ * restricted event and community rooms upon cancellation or loss of eligibility.
+ * Preserves public event-view rooms on active public events.
+ */
+const revokeRegistrationAccess = async (eventId, userIdOrIds) => {
+  if (!io || !eventId || !userIdOrIds) return;
+
+  const rawList = Array.isArray(userIdOrIds)
+    ? userIdOrIds
+    : userIdOrIds instanceof Set
+    ? Array.from(userIdOrIds)
+    : [userIdOrIds];
+
+  const targetUserIds = new Set(
+    rawList.filter(Boolean).map((id) => (id._id || id).toString())
+  );
+
+  if (targetUserIds.size === 0) return;
 
   try {
     const sEventId = eventId.toString();
-    const sUserId = userId.toString();
 
-    // Find any community associated with this event to clear channel rooms
-    const community = await Community.findOne({ event: sEventId }).select(
-      "_id channels"
-    );
+    const [event, community] = await Promise.all([
+      Event.findById(sEventId).select("visibility status").catch(() => null),
+      Community.findOne({ event: sEventId })
+        .select("_id channels")
+        .catch(() => null),
+    ]);
+
+    const keepPublicView =
+      event &&
+      event.visibility === "public" &&
+      event.status !== "draft" &&
+      event.status !== "cancelled";
 
     for (const socket of io.sockets.sockets.values()) {
       if (
-        socket.user &&
-        socket.user._id &&
-        socket.user._id.toString() === sUserId
+        !socket.user ||
+        !socket.user._id ||
+        socket.user.isVerified === false
       ) {
-        // Leave registered and shortlisted rooms
-        socket.leave(`event_${sEventId}_registered`);
-        socket.leave(`event_${sEventId}_shortlisted`);
+        continue;
+      }
 
-        // If event community exists, leave channel rooms and clear authorized channels
-        if (community) {
-          const commId = community._id.toString();
-          socket.leave(`community_${commId}`);
-          if (Array.isArray(community.channels)) {
-            for (const ch of community.channels) {
-              const rName = `channel_${commId}_${ch.id}`;
-              socket.leave(rName);
-              socket.authorizedChannels?.delete(rName);
-            }
-          }
-        }
+      const sUserId = socket.user._id.toString();
+      if (!targetUserIds.has(sUserId)) continue;
 
+      const commId = community ? community._id.toString() : null;
+      const wasSubscribed =
+        socket.subscribedEvents?.has(sEventId) ||
+        socket.rooms.has(`event_${sEventId}`) ||
+        socket.rooms.has(`event_${sEventId}_registered`) ||
+        socket.rooms.has(`event_${sEventId}_shortlisted`) ||
+        (commId && socket.rooms.has(`community_${commId}`));
+
+      // Leave privileged audience tiers
+      socket.leave(`event_${sEventId}_registered`);
+      socket.leave(`event_${sEventId}_shortlisted`);
+
+      // Only remove base/public event view rooms if event is private, draft, cancelled, or deleted
+      if (!keepPublicView) {
+        socket.leave(`event_${sEventId}`);
+        socket.leave(`event_${sEventId}_public`);
+        socket.subscribedEvents?.delete(sEventId);
+      }
+
+      const removedComm = leaveSocketCommunityRooms(socket, community);
+
+      if (wasSubscribed || removedComm) {
         socket.emit("access_revoked", {
           eventId: sEventId,
           reason: "registration_revoked",
@@ -442,21 +735,124 @@ const revokeRegistrationAccess = async (eventId, userId) => {
 };
 
 /**
- * Real-time socket revocation: Removes a user's active sockets from shortlisted
- * announcement rooms upon removal or rejection from a shortlist.
+ * Resolves all eligible affected team/participant user IDs for a cancelled Registration
+ * and revokes their restricted socket subscriptions, while preserving users who remain
+ * eligible via staff role or another active confirmed registration.
  */
-const revokeShortlistAccess = (eventId, userId) => {
-  if (!io || !eventId || !userId) return;
+const revokeRegistrationAccessForRecord = async (registration) => {
+  if (!io || !registration || !registration.event) return;
+
+  try {
+    const eventId = (registration.event._id || registration.event).toString();
+    const candidateIds = await resolveRegistrationAffectedUserIds(registration);
+    if (candidateIds.length === 0) return;
+
+    const event = await Event.findById(eventId)
+      .select("organizer judges")
+      .catch(() => null);
+
+    const eligibleToRevoke = [];
+    for (const uid of candidateIds) {
+      let preserve = false;
+
+      // Check connected socket user if available for staff/role preservation
+      for (const socket of io.sockets.sockets.values()) {
+        if (
+          socket.user &&
+          socket.user._id &&
+          socket.user._id.toString() === uid &&
+          isPrivilegedEventUser(event, socket.user)
+        ) {
+          preserve = true;
+          break;
+        }
+      }
+
+      let dbUser = null;
+      if (typeof User.findById === "function") {
+        dbUser = await User.findById(uid)
+          .select("_id role email isVerified")
+          .catch(() => null);
+        if (isPrivilegedEventUser(event, dbUser)) {
+          preserve = true;
+        }
+      }
+
+      // Check if user still holds another active confirmed registration for this event
+      if (!preserve && typeof Registration.findOne === "function") {
+        const regQuery = {
+          event: eventId,
+          status: "registered",
+          $or: [
+            { participant: uid },
+            { "teamMembers.user": uid },
+            ...(dbUser?.email && dbUser.isVerified !== false
+              ? [{ "teamMembers.email": dbUser.email.toLowerCase() }]
+              : []),
+          ],
+        };
+        if (registration._id) {
+          regQuery._id = { $ne: registration._id };
+        }
+        const otherActive = await Registration.findOne(regQuery).catch(
+          () => null
+        );
+        if (otherActive && (!registration._id || otherActive._id?.toString() !== registration._id?.toString())) {
+          preserve = true;
+        }
+      }
+
+      if (!preserve) {
+        eligibleToRevoke.push(uid);
+      }
+    }
+
+    if (eligibleToRevoke.length > 0) {
+      await revokeRegistrationAccess(eventId, eligibleToRevoke);
+    }
+  } catch (err) {
+    console.error("[Socket.io] revokeRegistrationAccessForRecord error:", err);
+  }
+};
+
+/**
+ * Real-time socket revocation: Removes target user(s)' active sockets from
+ * shortlisted announcement rooms upon removal or rejection from a shortlist.
+ * Preserves public and registered rooms.
+ */
+const revokeShortlistAccess = (eventId, userIdOrIds) => {
+  if (!io || !eventId || !userIdOrIds) return;
+
+  const rawList = Array.isArray(userIdOrIds)
+    ? userIdOrIds
+    : userIdOrIds instanceof Set
+    ? Array.from(userIdOrIds)
+    : [userIdOrIds];
+
+  const targetUserIds = new Set(
+    rawList.filter(Boolean).map((id) => (id._id || id).toString())
+  );
+
+  if (targetUserIds.size === 0) return;
 
   try {
     const sEventId = eventId.toString();
-    const sUserId = userId.toString();
 
     for (const socket of io.sockets.sockets.values()) {
       if (
-        socket.user &&
-        socket.user._id &&
-        socket.user._id.toString() === sUserId
+        !socket.user ||
+        !socket.user._id ||
+        socket.user.isVerified === false
+      ) {
+        continue;
+      }
+
+      const sUserId = socket.user._id.toString();
+      if (!targetUserIds.has(sUserId)) continue;
+
+      if (
+        socket.rooms.has(`event_${sEventId}_shortlisted`) ||
+        socket.subscribedEvents?.has(sEventId)
       ) {
         socket.leave(`event_${sEventId}_shortlisted`);
         socket.emit("access_revoked", {
@@ -471,6 +867,205 @@ const revokeShortlistAccess = (eventId, userId) => {
     }
   } catch (err) {
     console.error("[Socket.io] revokeShortlistAccess error:", err);
+  }
+};
+
+/**
+ * Resolves all affected team/participant user IDs for a Submission losing
+ * shortlisted status and revokes their shortlisted room subscriptions,
+ * preserving staff and users still shortlisted through another submission.
+ */
+const revokeShortlistAccessForRecord = async (submission) => {
+  if (!io || !submission || !submission.event) return;
+
+  try {
+    const eventId = (submission.event._id || submission.event).toString();
+    const candidateIds = await resolveSubmissionAffectedUserIds(submission);
+    if (candidateIds.length === 0) return;
+
+    const event = await Event.findById(eventId)
+      .select("organizer judges")
+      .catch(() => null);
+
+    const eligibleToRevoke = [];
+    for (const uid of candidateIds) {
+      let preserve = false;
+
+      let dbUser = null;
+      if (typeof User.findById === "function") {
+        dbUser = await User.findById(uid)
+          .select("_id role email isVerified")
+          .catch(() => null);
+        if (isPrivilegedEventUser(event, dbUser)) {
+          preserve = true;
+        }
+      }
+
+      if (!preserve && typeof Submission.findOne === "function") {
+        const subQuery = {
+          event: eventId,
+          $and: [
+            {
+              $or: [
+                { participant: uid },
+                ...(dbUser?.email && dbUser.isVerified !== false
+                  ? [{ "teamMembers.email": dbUser.email.toLowerCase() }]
+                  : []),
+              ],
+            },
+            {
+              $or: [
+                { shortlistStatus: "shortlisted" },
+                { status: { $in: ["shortlisted", "winner"] } },
+              ],
+            },
+          ],
+        };
+        if (submission._id) {
+          subQuery._id = { $ne: submission._id };
+        }
+        const otherShortlisted = await Submission.findOne(subQuery).catch(
+          () => null
+        );
+        if (
+          otherShortlisted &&
+          (!submission._id ||
+            otherShortlisted._id?.toString() !== submission._id?.toString())
+        ) {
+          preserve = true;
+        }
+      }
+
+      if (!preserve) {
+        eligibleToRevoke.push(uid);
+      }
+    }
+
+    if (eligibleToRevoke.length > 0) {
+      revokeShortlistAccess(eventId, eligibleToRevoke);
+    }
+  } catch (err) {
+    console.error("[Socket.io] revokeShortlistAccessForRecord error:", err);
+  }
+};
+
+/**
+ * Re-evaluates all currently connected sockets for an event after event status,
+ * visibility, judge list, or existence changes, and revokes any rooms or channels
+ * that are no longer authorized.
+ */
+const reconcileEventSockets = async (eventId) => {
+  if (!io || !eventId) return;
+
+  try {
+    const sEventId = eventId.toString();
+    const [event, community] = await Promise.all([
+      Event.findById(sEventId)
+        .select("_id organizer visibility status judges")
+        .catch(() => null),
+      Community.findOne({ event: sEventId })
+        .select("_id channels")
+        .catch(() => null),
+    ]);
+
+    const commId = community ? community._id.toString() : null;
+
+    for (const socket of io.sockets.sockets.values()) {
+      const hasEventSub =
+        socket.subscribedEvents?.has(sEventId) ||
+        socket.rooms.has(`event_${sEventId}`) ||
+        socket.rooms.has(`event_${sEventId}_public`) ||
+        socket.rooms.has(`event_${sEventId}_registered`) ||
+        socket.rooms.has(`event_${sEventId}_shortlisted`);
+
+      const hasCommSub =
+        commId &&
+        (socket.rooms.has(`community_${commId}`) ||
+          Array.from(socket.authorizedChannels || []).some((r) =>
+            r.startsWith(`channel_${commId}_`)
+          ));
+
+      if (!hasEventSub && !hasCommSub) continue;
+
+      let revoked = false;
+      let revokeReason = "event_access_revoked";
+
+      if (hasEventSub) {
+        if (!event) {
+          socket.leave(`event_${sEventId}`);
+          socket.leave(`event_${sEventId}_public`);
+          socket.leave(`event_${sEventId}_registered`);
+          socket.leave(`event_${sEventId}_shortlisted`);
+          socket.subscribedEvents?.delete(sEventId);
+          revoked = true;
+        } else {
+          const access = await verifyEventAccess(sEventId, socket.user);
+          if (!access.allowed) {
+            socket.leave(`event_${sEventId}`);
+            socket.leave(`event_${sEventId}_public`);
+            socket.leave(`event_${sEventId}_registered`);
+            socket.leave(`event_${sEventId}_shortlisted`);
+            socket.subscribedEvents?.delete(sEventId);
+            revoked = true;
+          } else {
+            const allowedAudiences = access.audiences || [];
+            if (
+              !allowedAudiences.includes("all") &&
+              socket.rooms.has(`event_${sEventId}_public`)
+            ) {
+              socket.leave(`event_${sEventId}_public`);
+              revoked = true;
+            }
+            if (
+              !allowedAudiences.includes("registered") &&
+              socket.rooms.has(`event_${sEventId}_registered`)
+            ) {
+              socket.leave(`event_${sEventId}_registered`);
+              revoked = true;
+            }
+            if (
+              !allowedAudiences.includes("shortlisted") &&
+              socket.rooms.has(`event_${sEventId}_shortlisted`)
+            ) {
+              socket.leave(`event_${sEventId}_shortlisted`);
+              revoked = true;
+            }
+          }
+        }
+      }
+
+      if (hasCommSub && community) {
+        const firstCh =
+          (community.channels && community.channels[0]?.id) || "general";
+        if (!event) {
+          if (leaveSocketCommunityRooms(socket, community)) {
+            revoked = true;
+            revokeReason = "community_access_revoked";
+          }
+        } else {
+          const chAccess = await verifyCommunityChannelAccess(
+            commId,
+            firstCh,
+            socket.user
+          );
+          if (!chAccess.allowed) {
+            if (leaveSocketCommunityRooms(socket, community)) {
+              revoked = true;
+              revokeReason = "community_access_revoked";
+            }
+          }
+        }
+      }
+
+      if (revoked) {
+        socket.emit("access_revoked", {
+          eventId: sEventId,
+          reason: revokeReason,
+        });
+      }
+    }
+  } catch (err) {
+    console.error("[Socket.io] reconcileEventSockets error:", err);
   }
 };
 
@@ -544,7 +1139,9 @@ const initSocket = (httpServer) => {
 
       if (!user) {
         return next(
-          new Error("Authentication error: User belonging to this token no longer exists")
+          new Error(
+            "Authentication error: User belonging to this token no longer exists"
+          )
         );
       }
 
@@ -567,6 +1164,7 @@ const initSocket = (httpServer) => {
   io.on("connection", (socket) => {
     // Track authorized subscriptions per socket instance for state binding and cleanup
     socket.authorizedChannels = new Set();
+    socket.authorizedChannelMeta = new Map();
     socket.subscribedEvents = new Set();
 
     console.log(
@@ -692,6 +1290,7 @@ const initSocket = (httpServer) => {
 
         // Bind verified channel room to socket authorization state
         socket.authorizedChannels.add(roomName);
+        socket.authorizedChannelMeta.set(roomName, { communityId, channelId });
 
         console.log(
           `[Socket.io] Socket ${socket.id} (${socket.user?.name}) joined ${roomName}`
@@ -732,11 +1331,12 @@ const initSocket = (httpServer) => {
         const roomName = `channel_${communityId}_${channelId}`;
         socket.leave(roomName);
         socket.authorizedChannels.delete(roomName);
+        socket.authorizedChannelMeta.delete(roomName);
       }
     });
 
-    // Real-Time Typing Indicators (Strictly verified against joined channel rooms & server identity)
-    socket.on("typing", (data) => {
+    // Real-Time Typing Indicators (Re-verifies active channel authorization & binds server identity)
+    socket.on("typing", async (data) => {
       if (!socket.user || socket.isGuest) return;
       if (!data || typeof data !== "object") return;
 
@@ -759,7 +1359,27 @@ const initSocket = (httpServer) => {
         });
       }
 
-      // Broadcast to channel room using authenticated server-side identity (never client-supplied user data)
+      // Live re-verification: do not assume join-time check permanently proves eligibility
+      const meta = socket.authorizedChannelMeta?.get(targetRoom);
+      if (meta) {
+        const currentAccess = await verifyCommunityChannelAccess(
+          meta.communityId,
+          meta.channelId,
+          socket.user
+        );
+        if (!currentAccess.allowed) {
+          socket.leave(targetRoom);
+          socket.authorizedChannels.delete(targetRoom);
+          socket.authorizedChannelMeta.delete(targetRoom);
+          return socket.emit("socket_error", {
+            message:
+              currentAccess.reason ||
+              "Forbidden: Your access to this community channel has been revoked.",
+          });
+        }
+      }
+
+      // Broadcast to channel room using authenticated server-side identity
       socket.to(targetRoom).emit("user_typing", {
         channelId: rawChannelId,
         user: {
@@ -769,7 +1389,7 @@ const initSocket = (httpServer) => {
       });
     });
 
-    socket.on("stop_typing", (data) => {
+    socket.on("stop_typing", async (data) => {
       if (!socket.user || socket.isGuest) return;
       if (!data || typeof data !== "object") return;
 
@@ -786,6 +1406,21 @@ const initSocket = (httpServer) => {
         !socket.authorizedChannels.has(targetRoom)
       ) {
         return;
+      }
+
+      const meta = socket.authorizedChannelMeta?.get(targetRoom);
+      if (meta) {
+        const currentAccess = await verifyCommunityChannelAccess(
+          meta.communityId,
+          meta.channelId,
+          socket.user
+        );
+        if (!currentAccess.allowed) {
+          socket.leave(targetRoom);
+          socket.authorizedChannels.delete(targetRoom);
+          socket.authorizedChannelMeta.delete(targetRoom);
+          return;
+        }
       }
 
       socket.to(targetRoom).emit("user_stop_typing", {
@@ -894,6 +1529,9 @@ const initSocket = (httpServer) => {
       if (socket.authorizedChannels) {
         socket.authorizedChannels.clear();
       }
+      if (socket.authorizedChannelMeta) {
+        socket.authorizedChannelMeta.clear();
+      }
       if (socket.subscribedEvents) {
         socket.subscribedEvents.clear();
       }
@@ -914,6 +1552,12 @@ module.exports = {
   verifyEventOwnership,
   verifyEventAccess,
   verifyCommunityChannelAccess,
+  resolveVerifiedUserIdsFromEmails,
+  resolveRegistrationAffectedUserIds,
+  resolveSubmissionAffectedUserIds,
   revokeRegistrationAccess,
+  revokeRegistrationAccessForRecord,
   revokeShortlistAccess,
+  revokeShortlistAccessForRecord,
+  reconcileEventSockets,
 };
