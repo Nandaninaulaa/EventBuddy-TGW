@@ -101,6 +101,30 @@ function validateWorkflows() {
         console.error('  ❌ pull-request-summary.yml must only check out the trusted default branch.');
         hasErrors = true;
       }
+      if (/head\.(sha|ref)/.test(content) || content.includes('download-artifact')) {
+        console.error('  ❌ pull-request-summary.yml must never touch PR head refs or download PR artifacts.');
+        hasErrors = true;
+      }
+    }
+    if (file === 'pull-request-intake.yml') {
+      if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/)) {
+        console.error('  ❌ pull-request-intake.yml must only check out the trusted default branch.');
+        hasErrors = true;
+      }
+      if (/head\.(sha|ref)/.test(content) || content.includes('download-artifact')) {
+        console.error('  ❌ pull-request-intake.yml must never touch PR head refs or download PR artifacts.');
+        hasErrors = true;
+      }
+    }
+    if (file === 'pull-request-labeler.yml') {
+      if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/)) {
+        console.error('  ❌ pull-request-labeler.yml must only check out the trusted default branch.');
+        hasErrors = true;
+      }
+      if (/head\.(sha|ref)/.test(content) || content.includes('download-artifact')) {
+        console.error('  ❌ pull-request-labeler.yml must never touch PR head refs or download PR artifacts.');
+        hasErrors = true;
+      }
     }
     if (file === 'pull-request-policy.yml') {
       if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/)) {
@@ -140,18 +164,25 @@ function validateWorkflows() {
     }
   }
 
-  // Ensure both base-SHA-enforced workflows are present
-  for (const requiredWorkflow of ['pull-request-policy.yml', 'pull-request-label-check.yml']) {
+  // Ensure all required governance & automation workflows are present
+  for (const requiredWorkflow of [
+    'pull-request-policy.yml',
+    'pull-request-label-check.yml',
+    'pull-request-intake.yml',
+    'pull-request-labeler.yml',
+    'pull-request-summary.yml'
+  ]) {
     if (!files.includes(requiredWorkflow)) {
       console.error(`  ❌ Required workflow file missing: ${requiredWorkflow}`);
       hasErrors = true;
     }
   }
 
-  // 7. Validate dependabot.yml and ISSUE_TEMPLATE configuration files (tabs, formatting, required fields)
+  // 7. Validate dependabot.yml, labeler.yml, and ISSUE_TEMPLATE configuration files (tabs, formatting, required fields)
   console.log('\nChecking .github configuration YAML files...');
   const configFiles = [
     '.github/dependabot.yml',
+    '.github/labeler.yml',
     ...fs
       .readdirSync('.github/ISSUE_TEMPLATE')
       .filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'))
@@ -165,6 +196,13 @@ function validateWorkflows() {
     } else if (cfg.endsWith('dependabot.yml')) {
       if (!/^version:\s*2/m.test(raw) || !/^updates:/m.test(raw)) {
         console.error(`  ❌ Invalid dependabot.yml: missing version: 2 or updates:`);
+        hasErrors = true;
+      } else {
+        console.log(`  ✔ Configuration valid: ${cfg}`);
+      }
+    } else if (cfg.endsWith('labeler.yml')) {
+      if (/\blevel\s+[123]\b|\bwocs\b/i.test(raw)) {
+        console.error('  ❌ Invalid labeler.yml: automatic rules must never configure wocs or difficulty level labels.');
         hasErrors = true;
       } else {
         console.log(`  ✔ Configuration valid: ${cfg}`);

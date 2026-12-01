@@ -11,11 +11,7 @@ const { verifyEventAccess } = require("../socket");
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
   try {
     const rawEventId = req.params.eventId;
-    if (typeof rawEventId !== "string" || !rawEventId.trim()) {
-      return next(new AppError("Event ID is required.", 400));
-    }
-
-    const eventId = rawEventId.trim();
+    const eventId = typeof rawEventId === "string" ? rawEventId.trim() : "";
     const access = await verifyEventAccess(eventId, req.user);
 
     if (!access.allowed) {

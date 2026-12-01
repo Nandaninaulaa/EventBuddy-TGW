@@ -69,9 +69,13 @@ const authorize = (...roles) => {
 const optionalAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer")) {
-      const parts = authHeader.split(" ");
-      const rawToken = parts.length > 1 ? parts[1].trim() : "";
+    if (authHeader) {
+      if (!authHeader.startsWith("Bearer ")) {
+        return next(
+          new AppError("Not authorized, invalid token provided.", 401)
+        );
+      }
+      const rawToken = authHeader.slice(7).trim();
       if (!rawToken || rawToken === "null" || rawToken === "undefined") {
         return next(
           new AppError("Not authorized, invalid token provided.", 401)

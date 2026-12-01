@@ -10,7 +10,12 @@ updates:
       timezone: "UTC"
     open-pull-requests-limit: 5
     groups:
+      backend-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
       backend-dependencies:
+        applies-to: version-updates
         patterns:
           - "*"
     labels:
@@ -29,7 +34,12 @@ updates:
       timezone: "UTC"
     open-pull-requests-limit: 5
     groups:
+      frontend-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
       frontend-dependencies:
+        applies-to: version-updates
         patterns:
           - "*"
     labels:
@@ -48,7 +58,12 @@ updates:
       timezone: "UTC"
     open-pull-requests-limit: 5
     groups:
+      github-actions-security-updates:
+        applies-to: security-updates
+        patterns:
+          - "*"
       github-actions:
+        applies-to: version-updates
         patterns:
           - "*"
     labels:

@@ -25,6 +25,22 @@ Hi @${authorLogin}, thank you for opening this issue on **${repoPath}**!
 - **Security Notice**: Never disclose security vulnerabilities in public issues. Follow [SECURITY.md](https://github.com/${repoPath}/blob/main/SECURITY.md) for private disclosure guidance.`;
 }
 
+export function welcomePullRequestComment(authorLogin, prNumber, owner, repo) {
+  const repoPath = `${owner}/${repo}`;
+  return `${MARKERS.PR_INTAKE}
+### 👋 Welcome @${authorLogin || 'contributor'}!
+
+Thank you for opening pull request **#${prNumber}** on **${repoPath}**!
+
+#### Before Maintainer Review
+- Please review our [Contributing Guide](https://github.com/${repoPath}/blob/main/CONTRIBUTING.md) for coding standards and workflow rules.
+- Confirm your pull request targets the \`main\` branch.
+- Link your assigned GitHub issue using a closing keyword (for example, \`Closes #<issue-number>\`) and ensure you are assigned to that issue.
+- Complete all required sections in the Pull Request Template (\`## Description\`, \`## Summary of Changes\` / \`## Implementation Details\`, and \`## Testing & Verification\`).
+
+> **Note:** Automated policy checks, category labeling, and CI runs are executed separately and will report their own status once completed.`;
+}
+
 export function helpCommandComment() {
   return `### EventBuddy Issue & PR Commands
 

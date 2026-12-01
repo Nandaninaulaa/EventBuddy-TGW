@@ -95,6 +95,65 @@ export function createGitHubClient(token, repository, fetchImpl = globalThis.fet
     request,
     getIssue: (issueNumber) => request('GET', `/issues/${issueNumber}`),
     getPullRequest: (prNumber) => request('GET', `/pulls/${prNumber}`),
+    listPullRequests: async ({ state = 'open', head = undefined } = {}) => {
+      const allPrs = [];
+      let page = 1;
+      const perPage = 100;
+      const maxPages = 10;
+      while (page <= maxPages) {
+        const params = new URLSearchParams({
+          state,
+          per_page: String(perPage),
+          page: String(page)
+        });
+        if (head) params.set('head', head);
+        const batch = await request('GET', `/pulls?${params.toString()}`);
+        if (!Array.isArray(batch)) {
+          throw new Error(`Unexpected non-array response listing pull requests (page ${page})`);
+        }
+        allPrs.push(...batch);
+        if (batch.length < perPage) break;
+        page += 1;
+      }
+      return allPrs;
+    },
+    listPullRequestFiles: async (prNumber) => {
+      const allFiles = [];
+      let page = 1;
+      const perPage = 100;
+      while (true) {
+        const batch = await request(
+          'GET',
+          `/pulls/${prNumber}/files?per_page=${perPage}&page=${page}`
+        );
+        if (!Array.isArray(batch)) {
+          throw new Error(
+            `Unexpected non-array response listing changed files for PR #${prNumber}`
+          );
+        }
+        allFiles.push(...batch);
+        if (batch.length < perPage) break;
+        page += 1;
+      }
+      return allFiles;
+    },
+    listRepositoryLabels: async () => {
+      const allLabels = [];
+      let page = 1;
+      const perPage = 100;
+      while (true) {
+        const batch = await request('GET', `/labels?per_page=${perPage}&page=${page}`);
+        if (!Array.isArray(batch)) {
+          throw new Error('Unexpected non-array response listing repository labels');
+        }
+        allLabels.push(...batch);
+        if (batch.length < perPage) break;
+        page += 1;
+      }
+      return allLabels;
+    },
+    createLabel: ({ name, color, description }) =>
+      request('POST', '/labels', { name, color, description }),
     listComments,
     createComment: (issueNumber, body) =>
       request('POST', `/issues/${issueNumber}/comments`, { body }),

@@ -346,8 +346,11 @@ router.get("/:id", async (req, res, next) => {
       const authHeader = req.headers.authorization;
       let viewer = null;
 
-      if (authHeader && authHeader.startsWith("Bearer")) {
-        const rawToken = authHeader.split(" ")[1]?.trim();
+      if (authHeader) {
+        if (!authHeader.startsWith("Bearer ")) {
+          return next(new AppError("Not authorized, invalid token provided.", 401));
+        }
+        const rawToken = authHeader.slice(7).trim();
         if (!rawToken || rawToken === "null" || rawToken === "undefined") {
           return next(new AppError("Not authorized, invalid token provided.", 401));
         }

@@ -211,14 +211,16 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     }
   });
 
-  test("GET /api/rounds/event/:eventId returns 404 when parent event does not exist and 401 for malformed token", async () => {
+  test("GET /api/rounds/event/:eventId returns 404 when parent event does not exist and 401 for malformed or non-Bearer token", async () => {
     const missing = await fetch(`${baseUrl}/api/rounds/event/nonexistent`);
     assert.equal(missing.status, 404);
 
-    const badToken = await fetch(`${baseUrl}/api/rounds/event/evt-public`, {
-      headers: { Authorization: "Bearer null" },
-    });
-    assert.equal(badToken.status, 401);
+    for (const authHeader of ["Bearer null", "Bearer undefined", "Basic abc123", "Bearer ", "Bearer not-a-jwt"]) {
+      const badToken = await fetch(`${baseUrl}/api/rounds/event/evt-public`, {
+        headers: { Authorization: authHeader },
+      });
+      assert.equal(badToken.status, 401);
+    }
   });
 
   test("GET /api/rounds/event/:eventId filters non-public rounds on public events by role", async () => {

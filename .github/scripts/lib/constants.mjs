@@ -20,11 +20,25 @@ export const MAINTAINER_PERMISSION_LEVELS = new Set(['admin', 'maintain', 'write
 
 export const MARKERS = {
   ISSUE_INTAKE: '<!-- eventbuddy:issue-intake:v1 -->',
+  PR_INTAKE: '<!-- eventbuddy:pr-intake:v1 -->',
   PR_CI_SUMMARY: '<!-- eventbuddy:pr-ci-summary:v1 -->',
   PR_WELCOME: '<!-- eventbuddy:pr-welcome:v1 -->',
   CLAIM_REQUEST_PREFIX: '<!-- eventbuddy:claim-request:',
   ASSIGNMENT_INTENT_PREFIX: '<!-- eventbuddy:assignment-intent:'
 };
+
+/**
+ * Returns true if a GitHub comment appears to come from automation rather than
+ * a human contributor attempting to spoof a hidden marker.
+ */
+export function isTrustedBotComment(comment) {
+  if (!comment) return false;
+  if (!comment.user) return true;
+  return (
+    comment.user.type === 'Bot' ||
+    Boolean(comment.user.login && comment.user.login.endsWith('[bot]'))
+  );
+}
 
 /**
  * Exact job names configured in .github/workflows/ci.yml.

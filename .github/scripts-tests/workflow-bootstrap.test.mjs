@@ -154,4 +154,22 @@ describe('Workflow Trusted-Base Bootstrap Security Tests', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  test('privileged PR intake, labeler, and summary workflows enforce default-branch checkout and zero pull_request_target', () => {
+    for (const [wfPath, expectedScript] of [
+      ['.github/workflows/pull-request-intake.yml', '.github/scripts/pr-intake.mjs'],
+      ['.github/workflows/pull-request-labeler.yml', '.github/scripts/pr-labeler.mjs'],
+      ['.github/workflows/pull-request-summary.yml', '.github/scripts/pr-summary.mjs']
+    ]) {
+      const raw = fs.readFileSync(wfPath, 'utf8');
+      assert.doesNotMatch(raw, /pull_request_target/);
+      assert.doesNotMatch(raw, /pull_request\.head\.(sha|ref)/);
+      assert.doesNotMatch(raw, /download-artifact/);
+      assert.match(raw, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
+      assert.ok(raw.includes(`if [ -f ${expectedScript} ]; then`));
+      assert.match(raw, /contents:\s*read/);
+      assert.match(raw, /issues:\s*write/);
+      assert.match(raw, /pull-requests:\s*read/);
+    }
+  });
 });

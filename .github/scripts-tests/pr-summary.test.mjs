@@ -137,4 +137,56 @@ describe('Pull Request CI Summary Automation', () => {
     assert.ok(postedBody.includes('Error Retrieving CI Job Details'));
     assert.ok(!postedBody.includes('All required CI checks passed'));
   });
+
+  test('skips duplicate welcome when PR intake marker exists and preserves passing CI result on HTTP 403 comment write denial', async () => {
+    const client = {
+      owner: 'TGW-Innovators',
+      repo: 'EventBuddy-TGW',
+      getPullRequest: async (num) => ({
+        number: num,
+        user: { login: 'fork-user' },
+        head: { sha: 'abc123' }
+      }),
+      listPullRequests: async () => [
+        {
+          number: 51,
+          user: { login: 'fork-user' },
+          head: { sha: 'abc123' }
+        }
+      ],
+      listWorkflowRunJobs: async () => makePassingJobs(),
+      listComments: async () => [
+        {
+          id: 10,
+          body: `${MARKERS.PR_INTAKE}\nWelcome!`,
+          user: { login: 'github-actions[bot]', type: 'Bot' }
+        }
+      ],
+      createComment: async () => {
+        const err = new Error('HTTP 403 Resource not accessible by integration');
+        err.status = 403;
+        throw err;
+      }
+    };
+
+    const res = await handleWorkflowRunCompleted({
+      client,
+      event: {
+        action: 'completed',
+        workflow_run: {
+          id: 2026,
+          head_sha: 'abc123',
+          conclusion: 'success',
+          pull_requests: [] // Fork PRs have empty pull_requests
+        }
+      }
+    });
+
+    assert.equal(res.action, 'summary_comment_permission_denied');
+    assert.equal(res.commentPermissionDenied, true);
+    assert.equal(res.ciPassed, true);
+    assert.equal(res.hadError, false);
+    assert.ok(res.commentBody.includes('All required CI checks passed'));
+    assert.ok(!res.commentBody.includes(MARKERS.PR_WELCOME));
+  });
 });

@@ -9,8 +9,13 @@
  *   unique, completed, and concluded with `success`.
  */
 
-import { EXPECTED_CI_JOBS, MARKERS } from './lib/constants.mjs';
+import { EXPECTED_CI_JOBS, MARKERS, isTrustedBotComment } from './lib/constants.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
+import { resolvePullRequestFromWorkflowRun } from './lib/workflow-run-pr.mjs';
+
+function isPermissionDeniedError(err) {
+  return err?.status === 403 || /\b403\b|resource not accessible by integration/i.test(err?.message || '');
+}
 
 export function formatConclusion(status, conclusion) {
   if (status && status !== 'completed') {
@@ -167,19 +172,34 @@ export async function handleWorkflowRunCompleted({ client, event }) {
     throw new Error('Malformed workflow_run payload: missing workflow_run.id.');
   }
 
-  const associatedPr = Array.isArray(run.pull_requests)
-    ? run.pull_requests[0]
-    : null;
+  let prNumber = null;
+  let pr = null;
 
-  if (!associatedPr || !associatedPr.number) {
-    return {
-      handled: false,
-      reason: 'Workflow run has no associated pull request'
-    };
+  if (run.head_sha && typeof client.getPullRequest === 'function' && typeof client.listPullRequests === 'function') {
+    const resolution = await resolvePullRequestFromWorkflowRun({ client, run });
+    if (!resolution.verified || !resolution.prNumber) {
+      return {
+        handled: false,
+        reason: resolution.reason || 'Workflow run has no verified pull request'
+      };
+    }
+    prNumber = resolution.prNumber;
+    pr = resolution.pr;
+  } else {
+    const associatedPr = Array.isArray(run.pull_requests)
+      ? run.pull_requests[0]
+      : null;
+
+    if (!associatedPr || !associatedPr.number) {
+      return {
+        handled: false,
+        reason: 'Workflow run has no associated pull request'
+      };
+    }
+    prNumber = associatedPr.number;
+    pr = await client.getPullRequest(prNumber);
   }
 
-  const prNumber = associatedPr.number;
-  const pr = await client.getPullRequest(prNumber);
   const runUrl = run.html_url || `https://github.com/${client.owner}/${client.repo}/actions/runs/${run.id}`;
 
   let jobs = [];
@@ -190,12 +210,21 @@ export async function handleWorkflowRunCompleted({ client, event }) {
     errorMessage = err.message;
   }
 
+  const evaluation = evaluateCiJobs(jobs);
+  const ciPassed = !errorMessage && evaluation.allPassed;
+
   const existingComments = await client.listComments(prNumber);
   const existingSummary = existingComments.find(
-    (c) => typeof c.body === 'string' && c.body.includes(MARKERS.PR_CI_SUMMARY)
+    (c) =>
+      isTrustedBotComment(c) &&
+      typeof c.body === 'string' &&
+      c.body.includes(MARKERS.PR_CI_SUMMARY)
   );
   const alreadyWelcomed = existingComments.some(
-    (c) => typeof c.body === 'string' && c.body.includes(MARKERS.PR_WELCOME)
+    (c) =>
+      isTrustedBotComment(c) &&
+      typeof c.body === 'string' &&
+      (c.body.includes(MARKERS.PR_WELCOME) || c.body.includes(MARKERS.PR_INTAKE))
   );
 
   const commentBody = generateCiSummaryComment({
@@ -209,25 +238,47 @@ export async function handleWorkflowRunCompleted({ client, event }) {
     includeWelcome: !alreadyWelcomed
   });
 
-  if (existingSummary) {
-    await client.updateComment(existingSummary.id, commentBody);
+  try {
+    if (existingSummary) {
+      await client.updateComment(existingSummary.id, commentBody);
+      return {
+        handled: true,
+        action: 'summary_updated',
+        prNumber,
+        commentId: existingSummary.id,
+        ciPassed,
+        hadError: Boolean(errorMessage),
+        commentBody
+      };
+    }
+
+    const created = await client.createComment(prNumber, commentBody);
     return {
       handled: true,
-      action: 'summary_updated',
+      action: 'summary_created',
       prNumber,
-      commentId: existingSummary.id,
-      hadError: Boolean(errorMessage)
+      commentId: created?.id,
+      ciPassed,
+      hadError: Boolean(errorMessage),
+      commentBody
     };
+  } catch (commentErr) {
+    if (isPermissionDeniedError(commentErr)) {
+      return {
+        handled: false,
+        action: 'summary_comment_permission_denied',
+        commentPermissionDenied: true,
+        permissionError: commentErr.message,
+        prNumber,
+        ciPassed,
+        hadError: Boolean(errorMessage),
+        evaluation,
+        jobs,
+        commentBody
+      };
+    }
+    throw commentErr;
   }
-
-  const created = await client.createComment(prNumber, commentBody);
-  return {
-    handled: true,
-    action: 'summary_created',
-    prNumber,
-    commentId: created?.id,
-    hadError: Boolean(errorMessage)
-  };
 }
 
 // CLI entrypoint
@@ -245,7 +296,21 @@ if (process.env.GITHUB_EVENT_PATH && process.argv[1]?.endsWith('pr-summary.mjs')
 
       const client = createGitHubClient(token, repo);
       const result = await handleWorkflowRunCompleted({ client, event });
-      console.log('PR summary result:', JSON.stringify(result));
+
+      if (result.commentBody && process.env.GITHUB_STEP_SUMMARY) {
+        fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${result.commentBody}\n`);
+      }
+
+      if (result.commentPermissionDenied) {
+        console.warn(
+          `::warning::Optional PR CI summary comment could not be posted for PR #${result.prNumber} due to insufficient write permission (HTTP 403). Application CI result: ciPassed=${result.ciPassed}.`
+        );
+      }
+
+      console.log('PR summary result:', JSON.stringify({
+        ...result,
+        commentBody: undefined
+      }));
     } catch (err) {
       console.error('Fatal error during PR summary generation:', err);
       process.exit(1);
