@@ -671,19 +671,27 @@ router.post("/:id/banner", protect, authorize("organizer", "admin"), (() => {
     }
 
     const storageService = require("../utils/storageService");
+    const oldBannerUrl = event.bannerUrl;
 
-    // Delete existing banner if there is one
-    if (event.bannerUrl) {
-      await storageService.delete(event.bannerUrl).catch(err => {
-        console.error("Failed to delete old banner from storage:", err);
-      });
-    }
-
-    // Upload new banner to Cloudinary
+    // Upload new banner first so existing asset is preserved if upload fails
     const bannerUrl = await storageService.upload(req.file, "banners");
 
-    event.bannerUrl = bannerUrl;
-    await event.save();
+    try {
+      event.bannerUrl = bannerUrl;
+      await event.save();
+    } catch (saveErr) {
+      await storageService.delete(bannerUrl).catch((delErr) => {
+        console.error("Failed to clean up orphaned banner upload:", delErr?.message || delErr);
+      });
+      throw saveErr;
+    }
+
+    // Delete old banner only after the database record safely points to the new banner
+    if (oldBannerUrl && oldBannerUrl !== bannerUrl) {
+      await storageService.delete(oldBannerUrl).catch((err) => {
+        console.error("Failed to delete old banner from storage:", err?.message || err);
+      });
+    }
 
     res.status(200).json({
       success: true,

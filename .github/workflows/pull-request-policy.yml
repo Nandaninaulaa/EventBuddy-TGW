@@ -37,9 +37,14 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Validate pull request policy
+      - name: Validate pull request policy (trusted base or explicit bootstrap notice)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
-        run: node .github/scripts/pr-policy.mjs
+        run: |
+          if [ -f .github/scripts/pr-policy.mjs ]; then
+            node .github/scripts/pr-policy.mjs
+          else
+            echo "::notice title=Bootstrap Notice::Trusted policy validator (.github/scripts/pr-policy.mjs) does not exist on the PR base commit yet. Untrusted PR-head scripts are never executed; full policy validation will enforce automatically on subsequent PRs once this automation lands on the base branch."
+          fi

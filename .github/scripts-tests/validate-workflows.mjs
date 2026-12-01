@@ -109,6 +109,16 @@ function validateWorkflows() {
       } else {
         console.log('  ✔ Trusted PR base SHA checkout enforced');
       }
+      if (/head\.(sha|ref)/.test(content)) {
+        console.error('  ❌ pull-request-policy.yml must never reference PR head checkout refs.');
+        hasErrors = true;
+      }
+      if (!content.includes('if [ -f .github/scripts/pr-policy.mjs ]; then') || !content.includes('Bootstrap Notice')) {
+        console.error('  ❌ pull-request-policy.yml must verify .github/scripts/pr-policy.mjs exists in trusted checkout and emit an explicit Bootstrap Notice when absent.');
+        hasErrors = true;
+      } else {
+        console.log('  ✔ Explicit trusted-base bootstrap guard verified');
+      }
     }
     if (file === 'pull-request-label-check.yml') {
       if (!hasCheckoutWithRef(content, /\$\{\{\s*github\.event\.pull_request\.base\.sha\s*\}\}/)) {
@@ -116,6 +126,16 @@ function validateWorkflows() {
         hasErrors = true;
       } else {
         console.log('  ✔ Trusted PR base SHA checkout enforced');
+      }
+      if (/head\.(sha|ref)/.test(content)) {
+        console.error('  ❌ pull-request-label-check.yml must never reference PR head checkout refs.');
+        hasErrors = true;
+      }
+      if (!content.includes('if [ -f .github/scripts/pr-label-check.mjs ]; then') || !content.includes('Bootstrap Notice')) {
+        console.error('  ❌ pull-request-label-check.yml must verify .github/scripts/pr-label-check.mjs exists in trusted checkout and emit an explicit Bootstrap Notice when absent.');
+        hasErrors = true;
+      } else {
+        console.log('  ✔ Explicit trusted-base bootstrap guard verified');
       }
     }
   }

@@ -71,10 +71,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socketRef.current = socket;
 
     const roomName = `channel_${community._id}_${activeChannel}`;
-    socket.emit("join_channel", {
-      communityId: community._id,
-      channelId: activeChannel,
-    });
+    const joinChannelRoom = () => {
+      socket.emit("join_channel", {
+        communityId: community._id,
+        channelId: activeChannel,
+      });
+    };
+    joinChannelRoom();
 
     // Fetch messages & polls for this channel
     fetchChannelData(community._id, activeChannel);
@@ -82,6 +85,16 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     // Socket Event Handlers
     const handleSocketError = (err) => {
       console.warn("[CommunityChat] Socket error:", err?.message);
+    };
+
+    const handleAccessRevoked = (data) => {
+      if (!data?.eventId || String(data.eventId) === String(eventId)) {
+        setMessages([]);
+        setPolls([]);
+        setAuthError(
+          "Your access to this event community was updated or revoked."
+        );
+      }
     };
 
     const handleNewMessage = (msg) => {
@@ -124,7 +137,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       }
     };
 
+    socket.on("connect", joinChannelRoom);
     socket.on("socket_error", handleSocketError);
+    socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
     socket.on("poll_created", handlePollCreated);
@@ -137,7 +152,9 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
         communityId: community._id,
         channelId: activeChannel,
       });
+      socket.off("connect", joinChannelRoom);
       socket.off("socket_error", handleSocketError);
+      socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
       socket.off("poll_created", handlePollCreated);
@@ -145,7 +162,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
     };
-  }, [community?._id, activeChannel, user?.id]);
+  }, [community?._id, activeChannel, eventId, user?.id]);
 
   const fetchChannelData = async (commId, channelId) => {
     try {

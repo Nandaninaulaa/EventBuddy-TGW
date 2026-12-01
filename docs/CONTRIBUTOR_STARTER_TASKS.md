@@ -87,7 +87,7 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 - **Category**: `enhancement` (frontend performance)
 - **Suggested Labels**: `enhancement` (plus `frontend`, `performance` if created)
 - **Verified Files**: `frontend/src/App.jsx`, `frontend/vite.config.js`
-- **Verified Baseline Measurement**: Running `npm run build` in `frontend/` (`vite v8.1.3`) currently produces a single primary JavaScript bundle `dist/assets/index-*.js` of **1,460.37 kB** (**405.91 kB** gzipped) and triggers Vite's >500 kB chunk warning.
+- **Verified Baseline Measurement**: Running `npm run build` in `frontend/` (`vite v8.1.3`) currently produces a single primary JavaScript bundle `dist/assets/index-*.js` of **1,460.66 kB** (**406.03 kB** gzipped) and triggers Vite's >500 kB chunk warning.
 - **Expected Work**:
   1. Convert heavy page route imports in `frontend/src/App.jsx` (`LandingPage`, `AiOrganizerDashboard`, `AdminDashboard`, `EmailScheduler`, `EventEdit`, etc.) to `React.lazy()` wrapped in `<Suspense>`.
   2. Configure Vite 8 / Rolldown chunk splitting (`build.rolldownOptions.output.codeSplitting` or appropriate vendor chunking) in `frontend/vite.config.js` for large libraries (`recharts`, `framer-motion`, `gsap`).

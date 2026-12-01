@@ -37,9 +37,14 @@ jobs:
         with:
           node-version: 22.x
 
-      - name: Validate WOCS labels
+      - name: Validate WOCS labels (trusted base or explicit bootstrap notice)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_EVENT_PATH: ${{ github.event_path }}
-        run: node .github/scripts/pr-label-check.mjs
+        run: |
+          if [ -f .github/scripts/pr-label-check.mjs ]; then
+            node .github/scripts/pr-label-check.mjs
+          else
+            echo "::notice title=Bootstrap Notice::Trusted label validator (.github/scripts/pr-label-check.mjs) does not exist on the PR base commit yet. Untrusted PR-head scripts are never executed; WOCS label checks will enforce automatically on subsequent PRs once this automation lands on the base branch."
+          fi

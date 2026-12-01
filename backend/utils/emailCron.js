@@ -63,7 +63,8 @@ async function executeScheduledEmail(scheduledEmail) {
     let failedCount = 0;
     const errors = [];
 
-    for (const recipient of recipients) {
+    for (let idx = 0; idx < recipients.length; idx++) {
+      const recipient = recipients[idx];
       try {
         await sendMailHelper({
           to: recipient.email,
@@ -74,8 +75,9 @@ async function executeScheduledEmail(scheduledEmail) {
         sentCount++;
       } catch (err) {
         failedCount++;
-        errors.push(`${recipient.email}: ${err.message}`);
-        console.error(`[Email Cron] Failed to send to ${recipient.email}:`, err.message);
+        const reason = err?.message || "Unknown delivery failure";
+        errors.push(`Recipient #${idx + 1}: ${reason}`);
+        console.error(`[Email Cron] Failed delivery for email ${scheduledEmail._id} (recipient #${idx + 1}):`, reason);
       }
     }
 

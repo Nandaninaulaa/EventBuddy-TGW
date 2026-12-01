@@ -9,7 +9,7 @@ This document describes the automated GitHub Actions workflows, helper scripts, 
 | Workflow File | Trigger | Purpose | Permissions | Invoked Script |
 |---|---|---|---|---|
 | `.github/workflows/ci.yml` | `push` (`main`), `pull_request` (`main`: `opened`, `reopened`, `synchronize`, `ready_for_review`) | Runs backend syntax check & tests (Node 22.x & 24.x), frontend tests & build (Node 22.x & 24.x), automation unit tests, workflow security check, and SHA-256 verified `actionlint`. | `contents: read` | `node --test .github/scripts-tests/*.test.mjs`, `node .github/scripts-tests/validate-workflows.mjs` |
-| `.github/workflows/codeql.yml` | `push` (`main`), `pull_request` (`main`), weekly Monday `06:00 UTC` cron | Runs CodeQL security and quality analysis across `javascript-typescript` and `actions` (workflow files). | `actions: read`, `contents: read`, `security-events: write` | GitHub `codeql-action` (`v3.28.11` SHA-pinned) |
+| `.github/workflows/codeql.yml` | `push` (`main`), `pull_request` (`main`), weekly Monday `06:00 UTC` cron | Runs CodeQL security and quality analysis across `javascript-typescript` and `actions` (workflow files). | `actions: read`, `contents: read`, `security-events: write` | GitHub `codeql-action` (`v4.39.5` SHA-pinned) |
 | `.github/workflows/issue-intake.yml` | `issues: [opened]` | Posts one idempotent onboarding welcome comment on human-created issues using marker `<!-- eventbuddy:issue-intake:v1 -->`. Ignores bots and PRs. | `contents: read`, `issues: write` | `.github/scripts/issue-intake.mjs` |
 | `.github/workflows/issue-commands.yml` | `issue_comment: [created]` | Processes standalone contributor and maintainer commands on issues and PRs under a serialized per-issue concurrency group. | `contents: read`, `issues: write`, `pull-requests: write` | `.github/scripts/issue-command.mjs` |
 | `.github/workflows/pull-request-policy.yml` | `pull_request` (`main`: `opened`, `reopened`, `synchronize`, `edited`, `ready_for_review`, `labeled`, `unlabeled`) | Read-only validation of target branch, real linked open issue (not a PR), contributor assignment, PR template sections, and WOCS labels (when applicable). | `contents: read`, `pull-requests: read`, `issues: read` | `.github/scripts/pr-policy.mjs` |
@@ -77,7 +77,7 @@ node .github/scripts-tests/validate-workflows.mjs
 ```
 
 ### Troubleshooting Failed Automation
-- **Summary workflow skipped**: Before automation files are merged into `main`, `pull-request-summary.yml` (which checks out `main`) cleanly logs that `.github/scripts/pr-summary.mjs` is not yet on the default branch.
+- **Summary workflow or PR policy bootstrap notice**: Before automation files are merged into `main`, trusted-base workflows (`pull-request-summary.yml` checking out `main`, and `pull-request-policy.yml` / `pull-request-label-check.yml` checking out `github.event.pull_request.base.sha`) emit an explicit `Bootstrap Notice` and skip script execution rather than executing unreviewed PR head scripts or falsely reporting policy compliance. Full policy and summary validation activate automatically as soon as `.github/scripts/*` land on `main`.
 - **`/assign` or `/level` rejected for a mentor**: Verify the commenter has `write`, `maintain`, or `admin` collaborator role, or add their GitHub username to repository variable `CONFIRMED_MENTORS`.
 - **`pull-request-policy` fails on linked issue**: Ensure the PR body uses a GitHub closing keyword (`Closes #N`, `Fixes #N`, or `Resolves #N`) pointing to an open **issue** (not another PR) assigned to the PR author.
 

@@ -4,7 +4,15 @@
  * Fully responsive across Gmail, Apple Mail, Outlook, and mobile clients.
  */
 
+const { escapeHtml, sanitizeEmailUrl } = require("../../utils/emailSanitizer");
+
 const baseEmailLayout = ({ title, preheader = "", content, ctaText = "", ctaUrl = "", footerNote = "" }) => {
+  const safeTitle = escapeHtml(title);
+  const safePreheader = escapeHtml(preheader);
+  const safeCtaText = escapeHtml(ctaText);
+  const safeCtaUrl = escapeHtml(sanitizeEmailUrl(ctaUrl, ""));
+  const safeFooterNote = escapeHtml(footerNote);
+
   return `
 <!DOCTYPE html>
 <html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
@@ -12,7 +20,7 @@ const baseEmailLayout = ({ title, preheader = "", content, ctaText = "", ctaUrl 
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
-  <title>${title}</title>
+  <title>${safeTitle}</title>
   <!--[if mso]>
   <noscript>
     <xml>
@@ -51,7 +59,7 @@ const baseEmailLayout = ({ title, preheader = "", content, ctaText = "", ctaUrl 
 <body style="margin: 0; padding: 0; background-color: #0F172A; color: #E2E8F0;">
   <!-- Hidden Preheader Text -->
   <div style="display: none; font-size: 1px; color: #0F172A; line-height: 1px; max-height: 0px; max-width: 0px; opacity: 0; overflow: hidden;">
-    ${preheader}
+    ${safePreheader}
   </div>
 
   <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #0F172A;">
@@ -84,25 +92,25 @@ const baseEmailLayout = ({ title, preheader = "", content, ctaText = "", ctaUrl 
             <td style="padding: 36px 40px 28px; font-size: 15px; line-height: 1.6; color: #CBD5E1;">
               ${content}
 
-              ${ctaText && ctaUrl ? `
+              ${safeCtaText && safeCtaUrl ? `
               <table border="0" cellpadding="0" cellspacing="0" width="100%" style="margin: 32px 0 16px;">
                 <tr>
                   <td align="center" class="cta-wrap">
                     <!--[if mso]>
-                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${ctaUrl}" style="height:48px;v-text-anchor:middle;width:240px;" arcsize="25%" fillcolor="#7C3AED">
+                    <v:roundrect xmlns:v="urn:schemas-microsoft-com:vml" xmlns:w="urn:schemas-microsoft-com:office:word" href="${safeCtaUrl}" style="height:48px;v-text-anchor:middle;width:240px;" arcsize="25%" fillcolor="#7C3AED">
                     <w:anchorlock/>
-                    <center style="color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:bold;">${ctaText}</center>
+                    <center style="color:#ffffff;font-family:sans-serif;font-size:15px;font-weight:bold;">${safeCtaText}</center>
                     </v:roundrect>
                     <![endif]-->
-                    <a href="${ctaUrl}" target="_blank" class="gradient-cta">${ctaText}</a>
+                    <a href="${safeCtaUrl}" target="_blank" rel="noopener noreferrer" class="gradient-cta">${safeCtaText}</a>
                   </td>
                 </tr>
               </table>
               ` : ""}
 
-              ${footerNote ? `
+              ${safeFooterNote ? `
               <div style="margin-top: 24px; padding-top: 16px; border-top: 1px solid rgba(255, 255, 255, 0.06); font-size: 12px; color: #64748B; text-align: center;">
-                ${footerNote}
+                ${safeFooterNote}
               </div>
               ` : ""}
             </td>
@@ -136,10 +144,14 @@ const baseEmailLayout = ({ title, preheader = "", content, ctaText = "", ctaUrl 
  * 1. OTP Verification Email Template
  */
 const getOtpEmail = ({ name = "Innovator", otp = "000000", expiryMinutes = 10 }) => {
+  const safeName = escapeHtml(name);
+  const safeOtp = escapeHtml(otp);
+  const safeExpiryMinutes = escapeHtml(expiryMinutes);
+
   const content = `
     <h2 style="color: #FFFFFF; font-size: 20px; font-weight: 700; margin: 0 0 16px;">Verify Your Identity</h2>
     <p style="margin: 0 0 20px; color: #94A3B8;">
-      Hi <strong style="color: #F8FAFC;">${name}</strong>, use the single-use verification code below to complete your registration or login on EventBuddy.
+      Hi <strong style="color: #F8FAFC;">${safeName}</strong>, use the single-use verification code below to complete your registration or login on EventBuddy.
     </p>
 
     <!-- OTP Display Box -->
@@ -148,10 +160,10 @@ const getOtpEmail = ({ name = "Innovator", otp = "000000", expiryMinutes = 10 })
         <td align="center">
           <div style="display: inline-block; background: #0B1120; border: 2px dashed #7C3AED; border-radius: 16px; padding: 18px 36px; text-align: center;">
             <div style="font-family: 'Courier New', Courier, monospace; font-size: 36px; font-weight: 900; letter-spacing: 8px; color: #06B6D4;">
-              ${otp}
+              ${safeOtp}
             </div>
             <div style="font-size: 11px; font-weight: 600; color: #EC4899; text-transform: uppercase; letter-spacing: 1.5px; margin-top: 6px;">
-              Expires in ${expiryMinutes} minutes
+              Expires in ${safeExpiryMinutes} minutes
             </div>
           </div>
         </td>
@@ -180,10 +192,12 @@ const getOtpEmail = ({ name = "Innovator", otp = "000000", expiryMinutes = 10 })
  */
 const getWelcomeEmail = ({ name = "Innovator", role = "participant", dashboardUrl = "https://eventbuddy.io/dashboard" }) => {
   const isOrganizer = role === "organizer";
+  const safeName = escapeHtml(name);
+  const safeDashboardUrl = sanitizeEmailUrl(dashboardUrl, "https://eventbuddy.io/dashboard");
 
   const content = `
     <h2 style="color: #FFFFFF; font-size: 22px; font-weight: 800; margin: 0 0 12px;">
-      Welcome to EventBuddy, ${name}! 🚀
+      Welcome to EventBuddy, ${safeName}! 🚀
     </h2>
     <p style="margin: 0 0 24px; color: #94A3B8;">
       Your account is fully activated. You are now part of the world's fastest-growing hackathon and technical event platform.
@@ -237,9 +251,9 @@ const getWelcomeEmail = ({ name = "Innovator", role = "participant", dashboardUr
       preheader: "Your EventBuddy account is active. Explore hackathons, build teams, and compete.",
       content,
       ctaText: "Explore EventBuddy Dashboard",
-      ctaUrl: dashboardUrl,
+      ctaUrl: safeDashboardUrl,
     }),
-    text: `Welcome to EventBuddy, ${name}!\n\nYour account is fully activated.\nLog in to your dashboard to get started: ${dashboardUrl}`
+    text: `Welcome to EventBuddy, ${name}!\n\nYour account is fully activated.\nLog in to your dashboard to get started: ${safeDashboardUrl}`
   };
 };
 
@@ -247,17 +261,22 @@ const getWelcomeEmail = ({ name = "Innovator", role = "participant", dashboardUr
  * 3. Event Announcement Email
  */
 const getAnnouncementEmail = ({ name = "Participant", eventTitle = "Event", title = "New Announcement", body = "", eventUrl = "https://eventbuddy.io" }) => {
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeTitle = escapeHtml(title);
+  const safeBody = escapeHtml(body);
+  const safeEventUrl = sanitizeEmailUrl(eventUrl, "https://eventbuddy.io");
+
   const content = `
     <div style="display: inline-block; background: rgba(6, 182, 212, 0.1); border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 6px; padding: 4px 10px; font-size: 11px; font-weight: 700; color: #06B6D4; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 12px;">
       Live Announcement
     </div>
-    <h2 style="color: #FFFFFF; font-size: 20px; font-weight: 800; margin: 0 0 6px;">${title}</h2>
+    <h2 style="color: #FFFFFF; font-size: 20px; font-weight: 800; margin: 0 0 6px;">${safeTitle}</h2>
     <div style="font-size: 13px; color: #94A3B8; margin-bottom: 20px;">
-      Event: <strong style="color: #CBD5E1;">${eventTitle}</strong>
+      Event: <strong style="color: #CBD5E1;">${safeEventTitle}</strong>
     </div>
 
     <div style="background: #0B1120; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 20px; font-size: 14px; color: #E2E8F0; line-height: 1.7; white-space: pre-wrap; margin-bottom: 24px;">
-${body}
+${safeBody}
     </div>
   `;
 
@@ -268,9 +287,9 @@ ${body}
       preheader: `${title} — New update from the organizer of ${eventTitle}`,
       content,
       ctaText: "View Event & Community",
-      ctaUrl: eventUrl,
+      ctaUrl: safeEventUrl,
     }),
-    text: `Announcement for ${eventTitle}:\n\n${title}\n\n${body}\n\nView details: ${eventUrl}`
+    text: `Announcement for ${eventTitle}:\n\n${title}\n\n${body}\n\nView details: ${safeEventUrl}`
   };
 };
 
@@ -278,23 +297,29 @@ ${body}
  * 4. Round Reminder Email
  */
 const getRoundReminderEmail = ({ name = "Innovator", eventTitle = "Event", roundName = "Round 1", deadline = "Soon", eventUrl = "https://eventbuddy.io" }) => {
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeRoundName = escapeHtml(roundName);
+  const safeDeadline = escapeHtml(deadline);
+  const safeEventUrl = sanitizeEmailUrl(eventUrl, "https://eventbuddy.io");
+
   const content = `
     <h2 style="color: #FFFFFF; font-size: 20px; font-weight: 800; margin: 0 0 8px;">
       ⏰ Round Deadline Approaching!
     </h2>
     <p style="margin: 0 0 20px; color: #94A3B8;">
-      Hi <strong style="color: #F8FAFC;">${name}</strong>, this is a reminder for your active round in <strong style="color: #06B6D4;">${eventTitle}</strong>.
+      Hi <strong style="color: #F8FAFC;">${safeName}</strong>, this is a reminder for your active round in <strong style="color: #06B6D4;">${safeEventTitle}</strong>.
     </p>
 
     <div style="background: #0B1120; border: 1px solid rgba(124, 58, 237, 0.3); border-radius: 16px; padding: 20px; margin-bottom: 24px;">
       <table border="0" cellpadding="0" cellspacing="0" width="100%">
         <tr>
           <td style="padding-bottom: 10px; font-size: 13px; color: #94A3B8;">Round Phase:</td>
-          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #FFFFFF;">${roundName}</td>
+          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #FFFFFF;">${safeRoundName}</td>
         </tr>
         <tr>
           <td style="font-size: 13px; color: #94A3B8;">Submission Deadline:</td>
-          <td align="right" style="font-size: 14px; font-weight: 700; color: #EC4899;">${deadline}</td>
+          <td align="right" style="font-size: 14px; font-weight: 700; color: #EC4899;">${safeDeadline}</td>
         </tr>
       </table>
     </div>
@@ -311,9 +336,9 @@ const getRoundReminderEmail = ({ name = "Innovator", eventTitle = "Event", round
       preheader: `Deadline for ${roundName} in ${eventTitle} is ${deadline}.`,
       content,
       ctaText: "Submit Project Now",
-      ctaUrl: eventUrl,
+      ctaUrl: safeEventUrl,
     }),
-    text: `Hi ${name},\n\nReminder: The deadline for ${roundName} in ${eventTitle} is ${deadline}.\nSubmit your project here: ${eventUrl}`
+    text: `Hi ${name},\n\nReminder: The deadline for ${roundName} in ${eventTitle} is ${deadline}.\nSubmit your project here: ${safeEventUrl}`
   };
 };
 
@@ -321,27 +346,33 @@ const getRoundReminderEmail = ({ name = "Innovator", eventTitle = "Event", round
  * 5. Submission Confirmation Email
  */
 const getSubmissionConfirmationEmail = ({ name = "Innovator", eventTitle = "Event", projectTitle = "Project", submittedAt = new Date().toLocaleString(), eventUrl = "https://eventbuddy.io" }) => {
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeProjectTitle = escapeHtml(projectTitle);
+  const safeSubmittedAt = escapeHtml(submittedAt);
+  const safeEventUrl = sanitizeEmailUrl(eventUrl, "https://eventbuddy.io");
+
   const content = `
     <h2 style="color: #FFFFFF; font-size: 20px; font-weight: 800; margin: 0 0 8px;">
       🎉 Project Submission Received!
     </h2>
     <p style="margin: 0 0 20px; color: #94A3B8;">
-      Hi <strong style="color: #F8FAFC;">${name}</strong>, your project has been successfully uploaded and registered for evaluation.
+      Hi <strong style="color: #F8FAFC;">${safeName}</strong>, your project has been successfully uploaded and registered for evaluation.
     </p>
 
     <div style="background: #0B1120; border: 1px solid rgba(6, 182, 212, 0.3); border-radius: 16px; padding: 20px; margin-bottom: 24px;">
       <table border="0" cellpadding="0" cellspacing="0" width="100%">
         <tr>
           <td style="padding-bottom: 10px; font-size: 13px; color: #94A3B8;">Event:</td>
-          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #FFFFFF;">${eventTitle}</td>
+          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #FFFFFF;">${safeEventTitle}</td>
         </tr>
         <tr>
           <td style="padding-bottom: 10px; font-size: 13px; color: #94A3B8;">Project Title:</td>
-          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #06B6D4;">${projectTitle}</td>
+          <td align="right" style="padding-bottom: 10px; font-size: 14px; font-weight: 700; color: #06B6D4;">${safeProjectTitle}</td>
         </tr>
         <tr>
           <td style="font-size: 13px; color: #94A3B8;">Submission Time:</td>
-          <td align="right" style="font-size: 13px; font-weight: 600; color: #94A3B8;">${submittedAt}</td>
+          <td align="right" style="font-size: 13px; font-weight: 600; color: #94A3B8;">${safeSubmittedAt}</td>
         </tr>
       </table>
     </div>
@@ -358,9 +389,9 @@ const getSubmissionConfirmationEmail = ({ name = "Innovator", eventTitle = "Even
       preheader: `Your submission for ${projectTitle} in ${eventTitle} has been recorded.`,
       content,
       ctaText: "View Submission Status",
-      ctaUrl: eventUrl,
+      ctaUrl: safeEventUrl,
     }),
-    text: `Hi ${name},\n\nYour project submission "${projectTitle}" for ${eventTitle} was successfully received on ${submittedAt}.\nTrack status: ${eventUrl}`
+    text: `Hi ${name},\n\nYour project submission "${projectTitle}" for ${eventTitle} was successfully received on ${submittedAt}.\nTrack status: ${safeEventUrl}`
   };
 };
 
@@ -369,13 +400,17 @@ const getSubmissionConfirmationEmail = ({ name = "Innovator", eventTitle = "Even
  */
 const getShortlistResultEmail = ({ name = "Innovator", eventTitle = "Event", status = "shortlisted", message = "", eventUrl = "https://eventbuddy.io" }) => {
   const isShortlisted = status === "shortlisted" || status === "winner";
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeMessage = escapeHtml(message);
+  const safeEventUrl = sanitizeEmailUrl(eventUrl, "https://eventbuddy.io");
 
   const content = `
     <h2 style="color: #FFFFFF; font-size: 22px; font-weight: 800; margin: 0 0 12px;">
-      ${isShortlisted ? "🏆 Congratulations! You have been Shortlisted!" : "Evaluation Update for " + eventTitle}
+      ${isShortlisted ? "🏆 Congratulations! You have been Shortlisted!" : "Evaluation Update for " + safeEventTitle}
     </h2>
     <p style="margin: 0 0 20px; color: #94A3B8;">
-      Hi <strong style="color: #F8FAFC;">${name}</strong>, the judging evaluation round for <strong style="color: #06B6D4;">${eventTitle}</strong> has concluded.
+      Hi <strong style="color: #F8FAFC;">${safeName}</strong>, the judging evaluation round for <strong style="color: #06B6D4;">${safeEventTitle}</strong> has concluded.
     </p>
 
     <div style="background: #0B1120; border: 1px solid ${isShortlisted ? "rgba(16, 185, 129, 0.4)" : "rgba(239, 68, 68, 0.3)"}; border-radius: 16px; padding: 20px; margin-bottom: 24px;">
@@ -385,9 +420,9 @@ const getShortlistResultEmail = ({ name = "Innovator", eventTitle = "Event", sta
       <div style="font-size: 18px; font-weight: 800; color: #FFFFFF; margin-bottom: 12px;">
         ${isShortlisted ? "✨ Candidate Shortlisted for Final Round" : "Participant Completed"}
       </div>
-      ${message ? `
+      ${safeMessage ? `
       <div style="font-size: 13px; color: #94A3B8; line-height: 1.6; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 12px; margin-top: 8px;">
-        ${message}
+        ${safeMessage}
       </div>
       ` : ""}
     </div>
@@ -400,9 +435,9 @@ const getShortlistResultEmail = ({ name = "Innovator", eventTitle = "Event", sta
       preheader: isShortlisted ? `Congratulations ${name}! You have advanced to the next round of ${eventTitle}.` : `Results announced for ${eventTitle}.`,
       content,
       ctaText: "Check Leaderboard & Scorecard",
-      ctaUrl: eventUrl,
+      ctaUrl: safeEventUrl,
     }),
-    text: `Hi ${name},\n\nResults for ${eventTitle}:\nStatus: ${isShortlisted ? "Shortlisted" : "Completed"}\n\n${message}\n\nView details: ${eventUrl}`
+    text: `Hi ${name},\n\nResults for ${eventTitle}:\nStatus: ${isShortlisted ? "Shortlisted" : "Completed"}\n\n${message}\n\nView details: ${safeEventUrl}`
   };
 };
 

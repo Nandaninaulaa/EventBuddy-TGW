@@ -64,6 +64,7 @@ backend/
 │   ├── aiConfig.test.js
 │   ├── auth.test.js
 │   ├── community.test.js
+│   ├── emailSecurity.test.js
 │   ├── events.test.js
 │   ├── fileUpload.test.js
 │   ├── security.test.js
@@ -72,6 +73,7 @@ backend/
 │   ├── aiConfig.js         # Centralized token budgeting
 │   ├── aiService.js        # OpenRouter prompt evaluation and shortlisting
 │   ├── emailCron.js        # Background cron runner for scheduled emails
+│   ├── emailSanitizer.js   # HTML escaping and URL protocol validation
 │   ├── emailService.js     # Multi-provider email transport (SMTP, SendGrid, Resend)
 │   ├── errorHandler.js     # AppError class and global Express error middleware
 │   ├── openRouterClient.js # OpenAI SDK client configured for OpenRouter

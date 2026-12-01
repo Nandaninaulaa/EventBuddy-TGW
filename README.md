@@ -268,7 +268,7 @@ Open your browser to [http://localhost:5173](http://localhost:5173).
 
 ### Backend Tests
 
-Execute the backend syntax check and automated test suite (AI config, Auth, Community/Announcements HTTP auth, Events, File Upload, Security, Socket.IO):
+Execute the backend syntax check and automated test suite (AI config, Auth, Community/Announcements HTTP auth, Email Security, Events, File Upload, Security, Socket.IO):
 
 ```bash
 cd backend

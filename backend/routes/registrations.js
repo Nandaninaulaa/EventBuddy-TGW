@@ -183,7 +183,10 @@ router.post(
                 declineUrl
               );
             } catch (mailErr) {
-              console.error(`Failed to send invitation to ${member.email}:`, mailErr);
+              console.error(
+                `Failed to send team invitation email for registration ${registration._id}:`,
+                mailErr?.message || mailErr
+              );
             }
           }
         }

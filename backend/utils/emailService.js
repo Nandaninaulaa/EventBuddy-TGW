@@ -1,4 +1,5 @@
 const nodemailer = require("nodemailer");
+const { escapeHtml, sanitizeEmailUrl } = require("./emailSanitizer");
 
 // Lazy load SendGrid/Resend to prevent initial load failures
 let sgMail = null;
@@ -17,8 +18,13 @@ try {
  * Includes visual Outfit/Segoe UI design styles and a mandatory unsubscribe footer.
  */
 const getBaseTemplate = (content, email) => {
-  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
+  const clientUrl = sanitizeEmailUrl(
+    process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173",
+    "http://localhost:5173"
+  );
   const unsubUrl = `${clientUrl}/unsubscribe?email=${encodeURIComponent(email || "")}`;
+  const safeClientUrl = escapeHtml(clientUrl);
+  const safeUnsubUrl = escapeHtml(unsubUrl);
 
   return `
 <!DOCTYPE html>
@@ -47,14 +53,14 @@ const getBaseTemplate = (content, email) => {
 <body>
   <div class="container">
     <div class="header">
-      <a href="${clientUrl}" class="logo">Event<span>Buddy</span></a>
+      <a href="${safeClientUrl}" class="logo">Event<span>Buddy</span></a>
     </div>
     <div class="content">
       ${content}
       <div class="unsub">
         You are receiving this because you registered or were invited to an event on EventBuddy OS.
         <br />
-        <a href="${unsubUrl}">Unsubscribe</a> from these communications.
+        <a href="${safeUnsubUrl}">Unsubscribe</a> from these communications.
       </div>
     </div>
     <div class="footer">
@@ -171,7 +177,10 @@ const sendOtpEmail = async (email, otp, name) => {
  * 2. Welcome Email (Post-Registration)
  */
 const sendWelcomeEmail = async (email, name, role = "participant") => {
-  const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
+  const clientUrl = sanitizeEmailUrl(
+    process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173",
+    "http://localhost:5173"
+  );
   const dashboardUrl = role === "organizer" ? `${clientUrl}/organizer/dashboard` : `${clientUrl}/participant/dashboard`;
 
   const { subject, html, text } = emailTemplates.getWelcomeEmail({
@@ -192,18 +201,29 @@ const sendWelcomeEmail = async (email, name, role = "participant") => {
  * 3. Team Invitation Email
  */
 const sendTeamInvitationEmail = async (email, name, inviterName, eventTitle, acceptUrl, declineUrl) => {
-  const content = `
-    <h2>Hello ${name},</h2>
-    <p><strong>${inviterName}</strong> has invited you to join their team for the upcoming challenge <strong>"${eventTitle}"</strong> on EventBuddy OS.</p>
-    <p>Please review and respond to this invitation by selecting one of the actions below:</p>
+  const safeName = escapeHtml(name);
+  const safeInviterName = escapeHtml(inviterName);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeAcceptUrl = sanitizeEmailUrl(acceptUrl);
+  const safeDeclineUrl = sanitizeEmailUrl(declineUrl);
+
+  const actionLinksHtml = (safeAcceptUrl || safeDeclineUrl)
+    ? `
     <div style="text-align: center; margin: 20px 0; gap: 15px;">
-      <a href="${acceptUrl}" class="btn" style="color: white; margin-right: 15px;">Accept Invitation</a>
-      <a href="${declineUrl}" class="btn-decline" style="color: white;">Decline Invitation</a>
-    </div>
+      ${safeAcceptUrl ? `<a href="${escapeHtml(safeAcceptUrl)}" class="btn" style="color: white; margin-right: 15px;">Accept Invitation</a>` : ""}
+      ${safeDeclineUrl ? `<a href="${escapeHtml(safeDeclineUrl)}" class="btn-decline" style="color: white;">Decline Invitation</a>` : ""}
+    </div>`
+    : "";
+
+  const content = `
+    <h2>Hello ${safeName},</h2>
+    <p><strong>${safeInviterName}</strong> has invited you to join their team for the upcoming challenge <strong>"${safeEventTitle}"</strong> on EventBuddy OS.</p>
+    <p>Please review and respond to this invitation by selecting one of the actions below:</p>
+    ${actionLinksHtml}
     <p>If you do not have an account registered on this email, you will be prompted to create one first.</p>
   `;
 
-  const text = `Hello ${name},\n\n${inviterName} has invited you to join their team for the upcoming challenge "${eventTitle}" on EventBuddy OS.\n\nAccept Invitation: ${acceptUrl}\nDecline Invitation: ${declineUrl}\n\nIf you do not have an account registered on this email, you will be prompted to create one first.`;
+  const text = `Hello ${name},\n\n${inviterName} has invited you to join their team for the upcoming challenge "${eventTitle}" on EventBuddy OS.\n\nAccept Invitation: ${safeAcceptUrl}\nDecline Invitation: ${safeDeclineUrl}\n\nIf you do not have an account registered on this email, you will be prompted to create one first.`;
 
   await sendMailHelper({
     to: email,
@@ -217,11 +237,15 @@ const sendTeamInvitationEmail = async (email, name, inviterName, eventTitle, acc
  * 4. Registration Confirmation Email
  */
 const sendRegistrationConfirmationEmail = async (email, name, eventTitle, teamName = "") => {
+  const safeName = escapeHtml(name);
+  const safeEventTitle = escapeHtml(eventTitle);
+  const safeTeamName = escapeHtml(teamName);
+
   const content = `
     <h2>Registration Confirmed!</h2>
-    <p>Hello ${name},</p>
-    <p>Your registration for the event <strong>"${eventTitle}"</strong> is now officially **Confirmed**.</p>
-    ${teamName ? `<p>Your team: <strong>${teamName}</strong></p>` : "<p>You are participating as a Solo competitor.</p>"}
+    <p>Hello ${safeName},</p>
+    <p>Your registration for the event <strong>"${safeEventTitle}"</strong> is now officially <strong>Confirmed</strong>.</p>
+    ${safeTeamName ? `<p>Your team: <strong>${safeTeamName}</strong></p>` : "<p>You are participating as a Solo competitor.</p>"}
     <p>You can now log in to your participant dashboard to view specifications, challenge tracks, and submit project deliverables.</p>
   `;
 
@@ -239,10 +263,14 @@ const sendRegistrationConfirmationEmail = async (email, name, eventTitle, teamNa
  * 5. Decline Notification Email
  */
 const sendDeclineNotificationEmail = async (email, name, declinerName, eventTitle) => {
+  const safeName = escapeHtml(name);
+  const safeDeclinerName = escapeHtml(declinerName);
+  const safeEventTitle = escapeHtml(eventTitle);
+
   const content = `
     <h2>Invitation Declined</h2>
-    <p>Hello ${name},</p>
-    <p>We are writing to notify you that <strong>${declinerName}</strong> has declined your invitation to join your team for <strong>"${eventTitle}"</strong>.</p>
+    <p>Hello ${safeName},</p>
+    <p>We are writing to notify you that <strong>${safeDeclinerName}</strong> has declined your invitation to join your team for <strong>"${safeEventTitle}"</strong>.</p>
     <p>You can manage your team composition or add other collaborators from your participant workspace dashboard.</p>
   `;
 
@@ -260,18 +288,22 @@ const sendDeclineNotificationEmail = async (email, name, declinerName, eventTitl
  * 6. Password Reset Email
  */
 const sendPasswordResetEmail = async (email, name, resetUrl) => {
+  const safeName = escapeHtml(name);
+  const safeResetUrl = sanitizeEmailUrl(resetUrl);
+
   const content = `
     <h2>Password Reset Request</h2>
-    <p>Hello ${name},</p>
+    <p>Hello ${safeName},</p>
     <p>We received a request to reset your password for your EventBuddy OS account.</p>
+    ${safeResetUrl ? `
     <p>Click the button below to set a new password. This link is valid for 30 minutes.</p>
     <div style="text-align: center; margin: 20px 0;">
-      <a href="${resetUrl}" class="btn" style="color: white;">Reset Password</a>
-    </div>
+      <a href="${escapeHtml(safeResetUrl)}" class="btn" style="color: white;">Reset Password</a>
+    </div>` : ""}
     <p>If you did not make this request, you can safely ignore this email — your password will remain unchanged.</p>
   `;
 
-  const text = `Hello ${name},\n\nWe received a request to reset your password for your EventBuddy OS account. Please reset your password by clicking this link:\n\n${resetUrl}\n\nThis link is valid for 30 minutes.\n\nIf you did not make this request, you can safely ignore this email.`;
+  const text = `Hello ${name},\n\nWe received a request to reset your password for your EventBuddy OS account. Please reset your password by clicking this link:\n\n${safeResetUrl}\n\nThis link is valid for 30 minutes.\n\nIf you did not make this request, you can safely ignore this email.`;
 
   await sendMailHelper({
     to: email,

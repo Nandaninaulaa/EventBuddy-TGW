@@ -130,16 +130,14 @@ router.post(
         );
       }
 
-      // Upload file via storage service
-      const fileUrl = await storageService.upload(req.file, "submissions");
-
       const { projectTitle, projectDescription, trackId, repoUrl, demoUrl, videoUrl, roundId } = req.body;
 
       if (!projectTitle || !projectDescription) {
-        // Clean up uploaded file
-        await storageService.delete(fileUrl);
         return next(new AppError("Project title and description are required.", 400));
       }
+
+      // Upload file via storage service only after request validation succeeds
+      const fileUrl = await storageService.upload(req.file, "submissions");
 
       // Pull team details directly from registration record
       const submissionTeamName = registration.registrationType === "team" ? registration.teamName : "";
@@ -147,24 +145,32 @@ router.post(
         ? registration.teamMembers.map(m => ({ name: m.name, email: m.email }))
         : [];
 
-      const submission = await Submission.create({
-        event: event._id,
-        participant: req.user._id,
-        track: trackId || null,
-        round: roundId || null,
-        teamName: submissionTeamName,
-        teamMembers: submissionTeamMembers,
-        projectTitle,
-        projectDescription,
-        repoUrl: repoUrl || "",
-        demoUrl: demoUrl || "",
-        videoUrl: videoUrl || "",
-        fileUrl,
-        fileName: req.file.originalname,
-        fileSize: req.file.size,
-        fileType: req.file.originalname.split(".").pop().toLowerCase(),
-        status: "screening_pending"
-      });
+      let submission;
+      try {
+        submission = await Submission.create({
+          event: event._id,
+          participant: req.user._id,
+          track: trackId || null,
+          round: roundId || null,
+          teamName: submissionTeamName,
+          teamMembers: submissionTeamMembers,
+          projectTitle,
+          projectDescription,
+          repoUrl: repoUrl || "",
+          demoUrl: demoUrl || "",
+          videoUrl: videoUrl || "",
+          fileUrl,
+          fileName: req.file.originalname,
+          fileSize: req.file.size,
+          fileType: req.file.originalname.split(".").pop().toLowerCase(),
+          status: "screening_pending"
+        });
+      } catch (createErr) {
+        await storageService.delete(fileUrl).catch((delErr) => {
+          console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
+        });
+        throw createErr;
+      }
 
       // Trigger background screening process
       screeningQueue.enqueue(submission._id);

@@ -9,6 +9,7 @@ const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { sendMailHelper } = require("../utils/emailService");
+const { escapeHtml, escapeHtmlWithBreaks } = require("../utils/emailSanitizer");
 const { verifyEventOwnership } = require("../socket");
 
 /**
@@ -391,17 +392,29 @@ router.post(
             targetVisibility
           );
 
-          const emailPromises = recipients.map((rec) =>
-            sendMailHelper({
-              to: rec.email,
-              subject: `[${event.title}] ${title}`,
-              text: `Hello ${rec.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
-              html: `<p>Hello <strong>${rec.name}</strong>,</p><p>${body.replace(/\n/g, "<br>")}</p><p>— <em>${event.title} Organizer Team</em></p>`,
-            }).catch(console.error)
+          const safeEventTitle = escapeHtml(event.title);
+          const safeBodyHtml = escapeHtmlWithBreaks(body);
+
+          const results = await Promise.allSettled(
+            recipients.map((rec) =>
+              sendMailHelper({
+                to: rec.email,
+                subject: `[${event.title}] ${title}`,
+                text: `Hello ${rec.name},\n\n${body}\n\n— ${event.title} Organizer Team`,
+                html: `<p>Hello <strong>${escapeHtml(rec.name)}</strong>,</p><p>${safeBodyHtml}</p><p>— <em>${safeEventTitle} Organizer Team</em></p>`,
+              })
+            )
           );
-          await Promise.all(emailPromises);
+
+          const failedDeliveries = results.filter((r) => r.status === "rejected");
+          if (failedDeliveries.length > 0) {
+            console.error(
+              `[Announcements] Email broadcast had ${failedDeliveries.length} failed delivery(s) out of ${recipients.length}.`,
+              failedDeliveries[0]?.reason?.message || failedDeliveries[0]?.reason || "Unknown error"
+            );
+          }
         } catch (emailErr) {
-          console.error("[Announcements] Email broadcast error:", emailErr);
+          console.error("[Announcements] Email broadcast error:", emailErr.message || emailErr);
         }
       }
 
