@@ -368,7 +368,15 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
 
   before(async () => {
     User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
-    Event.findById = (id) => makeQuery(mockEvents[id?.toString()] || null);
+    Event.findById = (id) => {
+      const key = id?.toString();
+      if (key === "__proto__" || key === "prototype" || key === "constructor") {
+        return makeQuery(null);
+      }
+      return makeQuery(
+        Object.prototype.hasOwnProperty.call(mockEvents, key) ? mockEvents[key] : null
+      );
+    };
     Community.findById = (id) => {
       if (id?.toString() === "comm-101") return makeQuery(mockCommunity);
       if (id?.toString() === "comm-draft-102") return makeQuery(mockDraftCommunity);
