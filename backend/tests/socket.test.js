@@ -11,8 +11,6 @@ const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 const {
   initSocket,
-  verifyEventOwnership,
-  verifyEventAccess,
   revokeRegistrationAccess,
   revokeRegistrationAccessForRecord,
   revokeShortlistAccess,

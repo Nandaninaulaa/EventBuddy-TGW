@@ -534,7 +534,6 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
     const communityRouter = require("../routes/community");
     const announcementsRouter = require("../routes/announcements");
     const eventsRouter = require("../routes/events");
-    const { getAnnouncementEmailRecipients } = require("../routes/announcements");
 
     app.use("/api/community", communityRouter);
     app.use("/api/announcements", announcementsRouter);

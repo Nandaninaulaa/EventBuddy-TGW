@@ -7,10 +7,7 @@ const Event = require("../models/Event");
 const Registration = require("../models/Registration");
 const { protect } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const {
-  verifyEventAccess,
-  verifyCommunityChannelAccess,
-} = require("../socket");
+const { verifyCommunityChannelAccess } = require("../socket");
 
 /**
  * Checks whether an authenticated user is authorized to access and participate
