@@ -263,23 +263,68 @@ router.post(
     try {
       const { eventId } = req.params;
       const { topN, notifyEmail } = req.body;
-      const count = parseInt(topN, 10) || 10;
+      const parsedCount = topN !== undefined ? parseInt(topN, 10) : 10;
+      const count = Number.isInteger(parsedCount) && parsedCount >= 0 ? parsedCount : 10;
 
       const event = await Event.findById(eventId);
       if (!event) return next(new AppError("Event not found.", 404));
 
-      // Fetch top N submissions sorted by AI Score
-      const topSubmissions = await Submission.find({ event: eventId })
-        .populate("participant", "name email")
-        .sort({ aiScore: -1, createdAt: 1 })
-        .limit(count);
+      if (
+        req.user.role !== "admin" &&
+        (!event.organizer || event.organizer.toString() !== req.user._id.toString())
+      ) {
+        return next(new AppError("Not authorized to manage submissions for this event.", 403));
+      }
+
+      // Fetch top N submissions sorted by AI Score (if count > 0)
+      const topSubmissions =
+        count > 0
+          ? await Submission.find({ event: eventId })
+              .populate("participant", "name email")
+              .sort({ aiScore: -1, createdAt: 1 })
+              .limit(count)
+          : [];
 
       const topIds = topSubmissions.map((s) => s._id);
+      const topIdSet = new Set(topIds.map((id) => id.toString()));
 
-      await Submission.updateMany(
-        { _id: { $in: topIds } },
-        { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+      // Identify previously shortlisted/winner submissions falling outside the recalculated top N
+      const previouslyShortlisted = await Submission.find({
+        event: eventId,
+        $or: [
+          { shortlistStatus: "shortlisted" },
+          { status: { $in: ["shortlisted", "winner"] } },
+        ],
+      });
+      const demotedSubmissions = previouslyShortlisted.filter(
+        (s) => !topIdSet.has(s._id.toString())
       );
+
+      if (topIds.length > 0) {
+        await Submission.updateMany(
+          { event: eventId, _id: { $in: topIds } },
+          { $set: { shortlistStatus: "shortlisted", status: "shortlisted" } }
+        );
+      }
+
+      if (demotedSubmissions.length > 0) {
+        const demotedIds = demotedSubmissions.map((s) => s._id);
+        await Submission.updateMany(
+          { event: eventId, _id: { $in: demotedIds } },
+          { $set: { shortlistStatus: "pending", status: "screened" } }
+        );
+
+        try {
+          const { revokeShortlistAccessForRecord } = require("../socket");
+          if (typeof revokeShortlistAccessForRecord === "function") {
+            for (const demoted of demotedSubmissions) {
+              await revokeShortlistAccessForRecord(demoted);
+            }
+          }
+        } catch (revErr) {
+          console.error("Socket revocation error on advance-top recalculation:", revErr);
+        }
+      }
 
       // Optionally dispatch shortlist results emails
       if (notifyEmail) {
@@ -541,8 +586,22 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Mark all as screening_pending and enqueue
+      // Mark all as screening_pending (clearing stale shortlist state safely) and enqueue
       for (const sub of submissions) {
+        const transition = applySubmissionStatusTransition(sub, "screening_pending");
+        if (typeof sub.save === "function") {
+          await sub.save();
+        }
+        if (transition.lostShortlist) {
+          try {
+            const { revokeShortlistAccessForRecord } = require("../socket");
+            if (typeof revokeShortlistAccessForRecord === "function") {
+              await revokeShortlistAccessForRecord(sub);
+            }
+          } catch (revErr) {
+            console.error("Socket revocation error on batch-screen reset:", revErr);
+          }
+        }
         await screeningQueue.enqueue(sub._id);
       }
 

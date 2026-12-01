@@ -18,7 +18,10 @@ class ScreeningQueue {
   async enqueue(submissionId) {
     console.log(`[Screening Queue] Enqueuing submission ${submissionId}`);
     try {
-      await Submission.findByIdAndUpdate(submissionId, { status: "screening_pending" });
+      await Submission.findByIdAndUpdate(submissionId, {
+        status: "screening_pending",
+        shortlistStatus: "pending",
+      });
       this.processNext();
     } catch (err) {
       console.error(`[Screening Queue] Error enqueuing submission:`, err);
@@ -88,8 +91,11 @@ class ScreeningQueue {
       submission.aiAnalysis = evaluation.aiAnalysis;
       submission.aiProcessedAt = new Date();
       
-      // Step 4: Update status to "screened"
+      // Step 4: Update status to "screened" without leaving stale shortlist eligibility
       submission.status = "screened";
+      if (submission.shortlistStatus === "shortlisted") {
+        submission.shortlistStatus = "pending";
+      }
       await submission.save();
 
       console.log(`[Screening Queue] Successfully screened submission: ${submission.projectTitle} (Score: ${submission.aiScore})`);

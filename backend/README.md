@@ -67,6 +67,7 @@ backend/
 │   ├── emailSecurity.test.js
 │   ├── events.test.js
 │   ├── fileUpload.test.js
+│   ├── rounds.test.js
 │   ├── security.test.js
 │   └── socket.test.js
 ├── utils/                  # Utility services and helpers

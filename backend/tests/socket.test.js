@@ -288,7 +288,15 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
   const originalSubmissionFindOne = Submission.findOne;
 
   before(async () => {
-    User.findById = (id) => makeQuery(mockUsers[id?.toString()] || null);
+    const safeLookup = (map, id) => {
+      const key = id?.toString();
+      if (!key || key === "__proto__" || key === "prototype" || key === "constructor") {
+        return null;
+      }
+      return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : null;
+    };
+
+    User.findById = (id) => makeQuery(safeLookup(mockUsers, id));
     User.find = (filter) => {
       const list = Object.values(mockUsers).filter((u) => {
         if (filter?.isVerified !== undefined && u.isVerified !== filter.isVerified) return false;
@@ -297,8 +305,8 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
       });
       return makeQuery(list);
     };
-    Event.findById = (id) => makeQuery(mockEvents[id?.toString()] || null);
-    Community.findById = (id) => makeQuery(mockCommunities[id?.toString()] || null);
+    Event.findById = (id) => makeQuery(safeLookup(mockEvents, id));
+    Community.findById = (id) => makeQuery(safeLookup(mockCommunities, id));
     Community.findOne = (query) => {
       if (query && query.event) {
         const evId = query.event.toString();
@@ -1242,6 +1250,55 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
         });
 
         client.emit("typing", { channelId: "comm-mutable_general" });
+      });
+    });
+  });
+
+  test("Registration revocation preserves teammate access if user retains another active confirmed registration", (t, done) => {
+    const teamReg = mockRegistrations.find((r) => r._id === "reg-public-team");
+    const extraSoloReg = {
+      _id: "reg-public-teammate2-solo",
+      event: "event-public",
+      participant: "user-teammate2",
+      registrationType: "solo",
+      teamMembers: [],
+      status: "registered",
+    };
+    mockRegistrations.push(extraSoloReg);
+
+    const cLeader = createClient({ token: generateToken("user-teammate1", "participant") });
+    cLeader.on("connect", () => {
+      cLeader.emit("join_event", "event-public", () => {
+        const cMateWithOtherReg = createClient({ token: generateToken("user-teammate2", "participant") });
+        cMateWithOtherReg.on("connect", () => {
+          cMateWithOtherReg.emit("join_event", "event-public", () => {
+            let leaderRevoked = false;
+            let mateRevoked = false;
+
+            cLeader.on("access_revoked", (p) => {
+              if (p.reason === "registration_revoked") leaderRevoked = true;
+            });
+            cMateWithOtherReg.on("access_revoked", () => {
+              mateRevoked = true;
+            });
+
+            teamReg.status = "cancelled";
+            revokeRegistrationAccessForRecord(teamReg).then(() => {
+              setTimeout(() => {
+                teamReg.status = "registered";
+                const idx = mockRegistrations.indexOf(extraSoloReg);
+                if (idx !== -1) mockRegistrations.splice(idx, 1);
+
+                assert.strictEqual(leaderRevoked, true);
+                assert.strictEqual(mateRevoked, false);
+
+                cMateWithOtherReg.disconnect();
+                cLeader.disconnect();
+                done();
+              }, 80);
+            });
+          });
+        });
       });
     });
   });

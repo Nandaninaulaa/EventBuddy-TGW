@@ -61,14 +61,22 @@ describe('Command Parser & Reference Extractor', () => {
   test('extracts linked issue numbers while ignoring HTML comments and code fences', () => {
     const body = `
 <!-- Closes #999 -->
+<!<!--nested-->-- Fixes #777 -->
 \`\`\`md
 Fixes #888
 \`\`\`
+~~~
+Resolves #555
+~~~
 ## Description
 This PR Closes #42 and resolves: #17.
+\`\`\`
+Resolves #444
+<!-- Unclosed comment Fixes #666
 `;
     assert.deepEqual(extractAllLinkedIssueNumbers(body), [42, 17]);
     assert.equal(extractLinkedIssueNumber(body), 42);
+    assert.equal(extractLinkedIssueNumber('Closes #21\n<!-- Unclosed Fixes #33'), 21);
     assert.equal(extractLinkedIssueNumber('Related to #55 without closing keyword'), null);
   });
 });

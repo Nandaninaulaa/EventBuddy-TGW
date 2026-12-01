@@ -222,10 +222,6 @@ router.post(
       const { communityId, channelId } = req.params;
       const { content, attachments, replyTo } = req.body;
 
-      if (!content || !content.trim()) {
-        return next(new AppError("Message content cannot be empty.", 400));
-      }
-
       const access = await verifyCommunityChannelAccess(
         communityId,
         channelId,
@@ -233,6 +229,10 @@ router.post(
       );
       if (!access.allowed) {
         return next(new AppError(access.reason, access.status || 403));
+      }
+
+      if (!content || !content.trim()) {
+        return next(new AppError("Message content cannot be empty.", 400));
       }
 
       // Restrict announcement channels to organizers, moderators, and administrators
@@ -413,12 +413,6 @@ router.post(
       const { communityId, channelId } = req.params;
       const { question, options, expiresAt } = req.body;
 
-      if (!question?.trim())
-        return next(new AppError("Poll question is required.", 400));
-      if (!Array.isArray(options) || options.length < 2) {
-        return next(new AppError("At least 2 poll options are required.", 400));
-      }
-
       const access = await verifyCommunityChannelAccess(
         communityId,
         channelId,
@@ -426,6 +420,12 @@ router.post(
       );
       if (!access.allowed) {
         return next(new AppError(access.reason, access.status || 403));
+      }
+
+      if (!question?.trim())
+        return next(new AppError("Poll question is required.", 400));
+      if (!Array.isArray(options) || options.length < 2) {
+        return next(new AppError("At least 2 poll options are required.", 400));
       }
 
       // Restrict poll creation in announcement channels

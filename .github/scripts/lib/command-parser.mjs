@@ -98,20 +98,38 @@ export function parseUsernameArg(rawTarget) {
  */
 export function stripCommentsAndCode(markdown) {
   if (!markdown || typeof markdown !== 'string') return '';
-  let cleaned = markdown
-    .replace(/```[\s\S]*?```/g, '')
-    .replace(/~~~[\s\S]*?~~~/g, '');
 
+  // Remove fenced code blocks line-by-line (handles both closed and unclosed fences)
+  const outLines = [];
+  let fenceChar = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const fenceMatch = line.trim().match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const ch = fenceMatch[1][0];
+      if (!fenceChar) {
+        fenceChar = ch;
+      } else if (fenceChar === ch) {
+        fenceChar = null;
+      }
+      continue;
+    }
+    if (!fenceChar) {
+      outLines.push(line);
+    }
+  }
+
+  let cleaned = outLines.join('\n');
   let previous;
   do {
     previous = cleaned;
     cleaned = cleaned.replace(/<!--[\s\S]*?-->/g, '');
   } while (cleaned !== previous);
 
-  do {
-    previous = cleaned;
-    cleaned = cleaned.replace(/<!--/g, '');
-  } while (cleaned !== previous);
+  // Strip anything after an unclosed HTML comment marker (matching CommonMark rendering)
+  const unclosedIdx = cleaned.indexOf('<!--');
+  if (unclosedIdx !== -1) {
+    cleaned = cleaned.slice(0, unclosedIdx);
+  }
 
   return cleaned;
 }

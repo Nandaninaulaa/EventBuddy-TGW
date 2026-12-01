@@ -1,81 +1,13 @@
 const express = require("express");
 const router = express.Router();
-const jwt = require("jsonwebtoken");
 const Announcement = require("../models/Announcement");
 const Event = require("../models/Event");
 const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
-const User = require("../models/User");
-const { protect, authorize } = require("../middlewares/auth");
+const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { sendMailHelper } = require("../utils/emailService");
 const { escapeHtml, escapeHtmlWithBreaks } = require("../utils/emailSanitizer");
-
-/**
- * Optional authentication middleware:
- * If an Authorization Bearer token is provided, decodes and populates req.user.
- * If no token is provided, gracefully continues with req.user = null (guest).
- * If a Bearer token is provided but is invalid or expired, rejects with 401.
- */
-const optionalAuth = async (req, res, next) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer")) {
-      const parts = authHeader.split(" ");
-      const rawToken = parts.length > 1 ? parts[1].trim() : "";
-      if (!rawToken || rawToken === "null" || rawToken === "undefined") {
-        return next(
-          new AppError("Not authorized, invalid token provided.", 401)
-        );
-      }
-
-      if (!process.env.JWT_SECRET) {
-        return next(new AppError("JWT secret not configured.", 500));
-      }
-
-      let decoded;
-      try {
-        decoded = jwt.verify(rawToken, process.env.JWT_SECRET);
-      } catch (jwtErr) {
-        return next(
-          new AppError("Not authorized, token expired or invalid.", 401)
-        );
-      }
-
-      if (!decoded || !decoded.id) {
-        return next(
-          new AppError("Not authorized, token payload invalid.", 401)
-        );
-      }
-
-      const user = await User.findById(decoded.id).select(
-        "_id role name email isVerified"
-      );
-      if (!user) {
-        return next(
-          new AppError(
-            "The user belonging to this token no longer exists.",
-            401
-          )
-        );
-      }
-      if (!user.isVerified) {
-        return next(
-          new AppError(
-            "Please verify your account before accessing this resource.",
-            403
-          )
-        );
-      }
-      req.user = user;
-    } else {
-      req.user = null;
-    }
-    next();
-  } catch (err) {
-    next(err);
-  }
-};
 
 /**
  * Determines which announcement audiences a user is authorized to see for an event:
