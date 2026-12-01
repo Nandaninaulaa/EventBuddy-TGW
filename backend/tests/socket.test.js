@@ -13,7 +13,6 @@ const {
   initSocket,
   verifyEventOwnership,
   verifyEventAccess,
-  verifyCommunityChannelAccess,
   revokeRegistrationAccess,
   revokeRegistrationAccessForRecord,
   revokeShortlistAccess,
