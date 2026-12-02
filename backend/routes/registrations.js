@@ -12,7 +12,6 @@ const {
   releaseSeatsInSession,
   promoteWaitlistedInSession,
   runInEventTransaction,
-  promoteWaitlistedRegistrations,
 } = require("../utils/waitlistService");
 
 async function notifyRegistrationStatus(registration, eventTitle, promoted = false) {
