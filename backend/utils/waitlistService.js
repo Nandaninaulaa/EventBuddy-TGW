@@ -69,8 +69,12 @@ function planWaitlistPromotion(waitlist, occupiedSeats, maxParticipants) {
   };
 }
 
-function getSeatCountAfterCancellation(occupiedSeats, registration) {
-  return Math.max(0, occupiedSeats - getRegistrationSeatCount(registration));
+function getSeatCountAfterCancellation(occupiedSeats, registrationOrSeatCount) {
+  const seats =
+    typeof registrationOrSeatCount === "number"
+      ? registrationOrSeatCount
+      : getRegistrationSeatCount(registrationOrSeatCount);
+  return Math.max(0, occupiedSeats - seats);
 }
 
 async function ensureRegisteredSeatCount(eventId, session) {
@@ -145,18 +149,26 @@ async function reserveSeatsInSession(eventId, seats, session) {
 }
 
 async function releaseSeatsInSession(eventId, seats, session) {
-  await ensureRegisteredSeatCount(eventId, session);
+  const event = await ensureRegisteredSeatCount(eventId, session);
 
+  if (event.registeredParticipantCount < seats) {
+    throw new Error(
+      "Unable to release registration seats because the event capacity counter is inconsistent."
+    );
+  }
+
+  const nextSeatCount = getSeatCountAfterCancellation(
+    event.registeredParticipantCount,
+    seats
+  );
   const result = await Event.findOneAndUpdate(
     {
       _id: eventId,
-      registeredParticipantCount: { $gte: seats },
+      registeredParticipantCount: event.registeredParticipantCount,
     },
     {
-      $inc: {
-        registeredParticipantCount: -seats,
-        registrationRevision: 1,
-      },
+      $set: { registeredParticipantCount: nextSeatCount },
+      $inc: { registrationRevision: 1 },
     },
     {
       new: true,
@@ -166,7 +178,7 @@ async function releaseSeatsInSession(eventId, seats, session) {
 
   if (!result) {
     throw new Error(
-      "Unable to release registration seats because the event capacity counter is inconsistent."
+      "Unable to release registration seats because the event capacity changed concurrently."
     );
   }
 
