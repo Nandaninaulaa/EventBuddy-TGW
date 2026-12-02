@@ -20,6 +20,9 @@ app.set("trust proxy", 1);
 
 // Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
 const socketServer = initSocket(server);
+socketServer.redisReady.catch((err) => {
+  console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
+});
 
 // Initialize Passport
 app.use(passport.initialize());
