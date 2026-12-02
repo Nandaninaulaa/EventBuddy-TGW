@@ -168,6 +168,7 @@ describe("ScreeningQueue lease recovery", () => {
 
     const queue = new ScreeningQueue({
       autoStart: false,
+      autoDrain: false,
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       maxAttempts: 3,
@@ -213,12 +214,14 @@ describe("ScreeningQueue lease recovery", () => {
 
     const firstWorker = new ScreeningQueue({
       autoStart: false,
+      autoDrain: false,
       leaseDurationMs: 150,
       heartbeatIntervalMs: 30,
       maxAttempts: 3,
     });
     const secondWorker = new ScreeningQueue({
       autoStart: false,
+      autoDrain: false,
       leaseDurationMs: 150,
       heartbeatIntervalMs: 30,
       maxAttempts: 3,
@@ -252,6 +255,7 @@ describe("ScreeningQueue lease recovery", () => {
 
     const queue = new ScreeningQueue({
       autoStart: false,
+      autoDrain: false,
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       retryBaseDelayMs: 60_000,
@@ -284,6 +288,7 @@ describe("ScreeningQueue lease recovery", () => {
 
     const queue = new ScreeningQueue({
       autoStart: false,
+      autoDrain: false,
       leaseDurationMs: 1000,
       heartbeatIntervalMs: 250,
       maxAttempts: 3,
