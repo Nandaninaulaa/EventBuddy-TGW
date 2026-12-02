@@ -136,6 +136,20 @@ router.post(
             );
           }
 
+          const currentTeamMembership = await Registration.findOne({
+            event: event._id,
+            "teamMembers.email": String(req.user.email || "").toLowerCase(),
+            participant: { $ne: req.user.id },
+            status: { $in: ["pending", "registered", "waitlisted"] },
+          }).session(session);
+
+          if (currentTeamMembership) {
+            throw new AppError(
+              "You already have an active team invitation or registration for this event.",
+              400
+            );
+          }
+
           const now = new Date();
           const queuedAhead = await Registration.exists({
             event: event._id,
