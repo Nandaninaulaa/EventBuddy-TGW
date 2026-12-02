@@ -2,14 +2,26 @@
  * Markdown response templates and machine-readable markers for GitHub automation.
  */
 
-import { MARKERS } from './constants.mjs';
-
-export function buildClaimIntentMarker(username) {
-  return `${MARKERS.CLAIM_REQUEST_PREFIX}${String(username || '').toLowerCase()} -->`;
-}
+import { MARKERS, WHATSAPP_COMMUNITY_URL } from './constants.mjs';
 
 export function buildAssignmentIntentMarker(username) {
   return `${MARKERS.ASSIGNMENT_INTENT_PREFIX}${String(username || '').toLowerCase()} -->`;
+}
+
+export function claimSuccessComment(username, issueNumber) {
+  return `✅ **Issue successfully assigned**
+
+@${username}, you have been successfully assigned to issue #${issueNumber}.
+
+Please review the issue requirements carefully and follow the repository's contribution guidelines while working on this task.
+
+**Join the TGW Contributor Community**
+
+Connect with other contributors and stay updated through our WhatsApp community:
+
+[Join the WhatsApp Community](${WHATSAPP_COMMUNITY_URL})
+
+Happy contributing!`;
 }
 
 export function welcomeIssueComment(authorLogin, owner, repo) {
@@ -19,9 +31,8 @@ Hi @${authorLogin}, thank you for opening this issue on **${repoPath}**!
 
 ### Contributor Getting Started
 - Please review our [Contributing Guide](https://github.com/${repoPath}/blob/main/CONTRIBUTING.md) for local setup, branch naming, and testing expectations.
-- For **Winter of Code Social (WOCS)** and contributor tasks, issues require **maintainer or mentor assignment confirmation** before work begins:
-  - Comment \`/claim\` to submit an assignment request so maintainers can review and assign you.
-  - Comment \`/status\` to check the current assignment state and labels, or \`/help\` for available commands.
+- Ready to work on an open, unassigned issue? Comment \`/claim\` on its own line to automatically assign yourself.
+- Comment \`/status\` to check the current assignment state and labels, or \`/help\` for available commands.
 - **Security Notice**: Never disclose security vulnerabilities in public issues. Follow [SECURITY.md](https://github.com/${repoPath}/blob/main/SECURITY.md) for private disclosure guidance.`;
 }
 
@@ -35,18 +46,18 @@ Thank you for opening pull request **#${prNumber}** on **${repoPath}**!
 #### Before Maintainer Review
 - Please review our [Contributing Guide](https://github.com/${repoPath}/blob/main/CONTRIBUTING.md) for coding standards and workflow rules.
 - Confirm your pull request targets the \`main\` branch.
-- Link your assigned GitHub issue using a closing keyword (for example, \`Closes #<issue-number>\`) and ensure you are assigned to that issue.
+- Link your assigned GitHub issue using a closing keyword (for example, \`Closes #<issue-number>\`) and ensure you are assigned to that issue (comment \`/claim\` on an unassigned issue to self-assign).
 - Complete all required sections in the Pull Request Template (\`## Description\`, \`## Summary of Changes\` / \`## Implementation Details\`, and \`## Testing & Verification\`).
 
-> **Note:** Automated policy checks, category labeling, and CI runs are executed separately and will report their own status once completed.`;
+> **Note:** Issue labels, category labels, PR author assignment, maintainer review routing (once ready for review), policy checks, and CI summaries are handled automatically by repository workflows.`;
 }
 
 export function helpCommandComment() {
   return `### EventBuddy Issue & PR Commands
 
 **Contributor Commands (Issues)**
-- \`/claim\` — Submit an assignment request for maintainer/mentor approval.
-- \`/unclaim\` — Remove your own assignment (or withdraw a claim notice).
+- \`/claim\` — Automatically assign yourself to this issue (when open, unlocked, and unassigned).
+- \`/unclaim\` — Remove your own assignment from this issue.
 - \`/status\` — Display current issue state, assignees, labels, and claim eligibility.
 - \`/help\` — Show this command reference.
 
@@ -74,7 +85,7 @@ export function statusCommandComment({ issue, isPullRequest }) {
     ? 'Locked — assignment disabled.'
     : assignees
     ? `Already assigned to ${assignees}.`
-    : 'Unassigned — contributors may comment `/claim` to request assignment from a maintainer.';
+    : 'Unassigned — contributors may comment `/claim` to self-assign automatically.';
 
   return `### ${isPullRequest ? 'Pull Request' : 'Issue'} Status Summary
 

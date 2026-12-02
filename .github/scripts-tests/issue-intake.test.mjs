@@ -42,6 +42,8 @@ describe('Issue Intake Automation', () => {
     assert.ok(client.created[0].body.includes(MARKERS.ISSUE_INTAKE));
     assert.ok(client.created[0].body.includes('CONTRIBUTING.md'));
     assert.ok(client.created[0].body.includes('SECURITY.md'));
+    assert.ok(client.created[0].body.includes('automatically assign yourself'));
+    assert.ok(!/confirmation.*before work begins/i.test(client.created[0].body));
     assert.ok(!client.created[0].body.includes('discord.gg'));
   });
 

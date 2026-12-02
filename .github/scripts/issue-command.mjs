@@ -1,8 +1,8 @@
 /**
- * Issue & PR comment command automation (Phase D2 & D3).
+ * Issue & PR comment command automation.
  *
  * Supported issue commands:
- *   /claim              - Records an idempotent assignment request (maintainer confirmation required)
+ *   /claim              - Automatically self-assigns the commenting contributor with state verification
  *   /assign @username   - Maintainer/mentor-only issue assignment with state verification
  *   /unclaim            - Removes caller's own assignment
  *   /unassign @username - Maintainer/mentor-only removal of an assignee
@@ -25,7 +25,7 @@ import {
 } from './lib/command-parser.mjs';
 import {
   buildAssignmentIntentMarker,
-  buildClaimIntentMarker,
+  claimSuccessComment,
   helpCommandComment,
   statusCommandComment
 } from './lib/response-templates.mjs';
@@ -63,6 +63,49 @@ export function parseMentorAllowlist(rawEnv) {
     .split(',')
     .map((item) => item.trim().replace(/^@/, ''))
     .filter(Boolean);
+}
+
+/**
+ * Assigns a single user safely and re-fetches issue metadata to verify assignment
+ * and prevent concurrent claim/assign races from leaving dual assignees.
+ */
+async function assignSingleContributorSafely({ client, issueNumber, targetUser }) {
+  await client.addAssignees(issueNumber, [targetUser]);
+  const verifiedIssue = await client.getIssue(issueNumber);
+  const verifiedAssignees = Array.isArray(verifiedIssue?.assignees)
+    ? verifiedIssue.assignees.map((a) => a.login)
+    : [];
+
+  const targetLower = targetUser.toLowerCase();
+  const matchedLogin = verifiedAssignees.find(
+    (login) => login.toLowerCase() === targetLower
+  );
+
+  if (!matchedLogin) {
+    return {
+      ok: false,
+      reason: 'verification_failed',
+      verifiedAssignees
+    };
+  }
+
+  if (verifiedAssignees.length > 1) {
+    await client.removeAssignees(issueNumber, [matchedLogin]);
+    const afterRollback = await client.getIssue(issueNumber);
+    const remaining = (afterRollback?.assignees || [])
+      .map((a) => `@${a.login}`)
+      .join(', ');
+    return {
+      ok: false,
+      reason: 'race_rolled_back',
+      remaining
+    };
+  }
+
+  return {
+    ok: true,
+    assignedLogin: matchedLogin
+  };
 }
 
 /**
@@ -251,15 +294,31 @@ export async function handleIssueComment({
   }
 
   // -------------------------------------------------------------------------
-  // /claim (Idempotent assignment request; requires maintainer confirmation)
+  // /claim (Autonomous contributor self-assignment with verification)
   // -------------------------------------------------------------------------
   if (command === 'claim') {
+    if (args.length > 0) {
+      await client.createComment(
+        issue.number,
+        `@${commenter.login} \`/claim\` does not accept username arguments and can only assign you (\`@${commenter.login}\`). Comment \`/claim\` on its own line to self-assign.`
+      );
+      return { handled: false, reason: 'Invalid /claim arguments' };
+    }
+
+    const validatedClaimer = parseUsernameArg(commenter.login);
+    if (!validatedClaimer) {
+      return { handled: false, reason: 'Invalid commenter GitHub login' };
+    }
+
     const freshIssue = await client.getIssue(issue.number);
+    if (!freshIssue || freshIssue.pull_request) {
+      return { handled: false, reason: 'Issue not found or is a pull request' };
+    }
 
     if (freshIssue.state !== 'open') {
       await client.createComment(
         issue.number,
-        `@${commenter.login} This issue is currently \`${freshIssue.state}\` and is not open for assignment requests.`
+        `@${validatedClaimer} This issue is currently \`${freshIssue.state}\` and cannot be claimed.`
       );
       return { handled: false, reason: 'Issue is not open' };
     }
@@ -267,7 +326,7 @@ export async function handleIssueComment({
     if (freshIssue.locked) {
       await client.createComment(
         issue.number,
-        `@${commenter.login} This issue is locked and cannot accept assignment requests.`
+        `@${validatedClaimer} This issue is locked and cannot be claimed.`
       );
       return { handled: false, reason: 'Issue is locked' };
     }
@@ -278,32 +337,52 @@ export async function handleIssueComment({
 
     if (assignees.length > 0) {
       const alreadyCaller = assignees.some(
-        (login) => login.toLowerCase() === commenter.login.toLowerCase()
+        (login) => login.toLowerCase() === validatedClaimer.toLowerCase()
       );
       await client.createComment(
         issue.number,
         alreadyCaller
-          ? `@${commenter.login} You are already assigned to this issue.`
-          : `@${commenter.login} This issue is already assigned to ${assignees.map((a) => `@${a}`).join(', ')}. Existing human assignments are not overwritten.`
+          ? `@${validatedClaimer} You are already assigned to issue #${issue.number}.`
+          : `@${validatedClaimer} This issue is already assigned to ${assignees.map((a) => `@${a}`).join(', ')}. Existing assignments are preserved and not overwritten.`
       );
-      return { handled: false, reason: 'Issue already assigned' };
+      return {
+        handled: false,
+        action: alreadyCaller ? 'claim_already_assigned' : 'claim_conflict_existing_assignee',
+        reason: 'Issue already assigned'
+      };
     }
 
-    const marker = buildClaimIntentMarker(commenter.login);
-    const existingComments = await client.listComments(issue.number);
-    const alreadyRequested = existingComments.some(
-      (c) => typeof c.body === 'string' && c.body.includes(marker)
-    );
+    const outcome = await assignSingleContributorSafely({
+      client,
+      issueNumber: issue.number,
+      targetUser: validatedClaimer
+    });
 
-    if (alreadyRequested) {
-      return { handled: false, reason: 'Claim request already recorded for caller' };
+    if (!outcome.ok) {
+      if (outcome.reason === 'race_rolled_back') {
+        await client.createComment(
+          issue.number,
+          `@${validatedClaimer} Concurrent assignment conflict detected on issue #${issue.number}. Preserved existing assignment (${outcome.remaining || 'none'}) without overwriting.`
+        );
+        return { handled: false, action: 'claim_rolled_back_race' };
+      }
+
+      await client.createComment(
+        issue.number,
+        `@${validatedClaimer} Could not verify automatic assignment on issue #${issue.number}. Please check issue permissions or contact a maintainer.`
+      );
+      return { handled: false, reason: 'Assignment verification failed' };
     }
 
     await client.createComment(
       issue.number,
-      `${marker}\n@${commenter.login} Your assignment request has been recorded.\n\nPer \`CONTRIBUTING.md\`, formal assignment requires maintainer or mentor confirmation before work begins. A maintainer can assign you with \`/assign @${commenter.login}\`.`
+      claimSuccessComment(outcome.assignedLogin, issue.number)
     );
-    return { handled: true, action: 'claim_requested', requester: commenter.login };
+    return {
+      handled: true,
+      action: 'claimed',
+      assignee: outcome.assignedLogin
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -358,7 +437,7 @@ export async function handleIssueComment({
     if (!authorized) {
       await client.createComment(
         issue.number,
-        `@${commenter.login} Only repository maintainers (write/maintain/admin) or confirmed mentors may run \`/assign\`. Contributors should comment \`/claim\` to request assignment.`
+        `@${commenter.login} Only repository maintainers (write/maintain/admin) or confirmed mentors may run \`/assign\`. Contributors can comment \`/claim\` on an unassigned issue to self-assign automatically.`
       );
       return { handled: false, reason: 'Unauthorized /assign attempt' };
     }
@@ -406,19 +485,21 @@ export async function handleIssueComment({
       return { handled: false, reason: 'Issue already has assignee' };
     }
 
-    // Perform assignment, then fetch fresh state to verify provenance & race conflicts
-    await client.addAssignees(issue.number, [targetUser]);
-    const verifiedIssue = await client.getIssue(issue.number);
-    const verifiedAssignees = Array.isArray(verifiedIssue.assignees)
-      ? verifiedIssue.assignees.map((a) => a.login)
-      : [];
+    const outcome = await assignSingleContributorSafely({
+      client,
+      issueNumber: issue.number,
+      targetUser
+    });
 
-    const targetLower = targetUser.toLowerCase();
-    const targetPresent = verifiedAssignees.some(
-      (login) => login.toLowerCase() === targetLower
-    );
+    if (!outcome.ok) {
+      if (outcome.reason === 'race_rolled_back') {
+        await client.createComment(
+          issue.number,
+          `@${commenter.login} Concurrent assignment conflict detected on issue #${issue.number}. Safely rolled back automated assignment of @${targetUser}; preserved existing assignment (${outcome.remaining || 'none'}).`
+        );
+        return { handled: false, action: 'assign_rolled_back_race' };
+      }
 
-    if (!targetPresent) {
       await client.createComment(
         issue.number,
         `@${commenter.login} Could not verify assignment of @${targetUser} on issue #${issue.number}. Confirm that @${targetUser} is eligible to be assigned in this repository.`
@@ -426,25 +507,12 @@ export async function handleIssueComment({
       return { handled: false, reason: 'Assignment verification failed' };
     }
 
-    // Safe race handling: if another human was concurrently assigned before verification,
-    // roll back ONLY the automated targetUser (provenance owned by this command) without touching the other assignee.
-    if (verifiedAssignees.length > 1) {
-      await client.removeAssignees(issue.number, [targetUser]);
-      const afterRollback = await client.getIssue(issue.number);
-      const remaining = (afterRollback.assignees || []).map((a) => `@${a.login}`).join(', ');
-      await client.createComment(
-        issue.number,
-        `@${commenter.login} Concurrent assignment conflict detected on issue #${issue.number}. Safely rolled back automated assignment of @${targetUser}; preserved existing assignment (${remaining || 'none'}).`
-      );
-      return { handled: false, action: 'assign_rolled_back_race' };
-    }
-
-    const intentMarker = buildAssignmentIntentMarker(targetUser);
+    const intentMarker = buildAssignmentIntentMarker(outcome.assignedLogin);
     await client.createComment(
       issue.number,
-      `${intentMarker}\nAssigned @${targetUser} to issue #${issue.number} (authorized by @${commenter.login}).`
+      `${intentMarker}\nAssigned @${outcome.assignedLogin} to issue #${issue.number} (authorized by @${commenter.login}).`
     );
-    return { handled: true, action: 'assigned', target: targetUser };
+    return { handled: true, action: 'assigned', target: outcome.assignedLogin };
   }
 
   // -------------------------------------------------------------------------

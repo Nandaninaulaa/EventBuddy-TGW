@@ -18,12 +18,14 @@ export const KNOWN_COMMANDS = [
 
 export const MAINTAINER_PERMISSION_LEVELS = new Set(['admin', 'maintain', 'write']);
 
+export const WHATSAPP_COMMUNITY_URL =
+  'https://chat.whatsapp.com/EOcRYsgCbOw6ivxJKizcGR?s=cl&p=a&iam=2';
+
 export const MARKERS = {
   ISSUE_INTAKE: '<!-- eventbuddy:issue-intake:v1 -->',
   PR_INTAKE: '<!-- eventbuddy:pr-intake:v1 -->',
   PR_CI_SUMMARY: '<!-- eventbuddy:pr-ci-summary:v1 -->',
   PR_WELCOME: '<!-- eventbuddy:pr-welcome:v1 -->',
-  CLAIM_REQUEST_PREFIX: '<!-- eventbuddy:claim-request:',
   ASSIGNMENT_INTENT_PREFIX: '<!-- eventbuddy:assignment-intent:'
 };
 

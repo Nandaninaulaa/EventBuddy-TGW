@@ -179,7 +179,7 @@ export async function validatePullRequestPolicy({ client, prNumber }) {
 
     if (!prAuthor || !assignees.includes(prAuthor)) {
       errors.push(
-        `PR author @${pr.user?.login || 'unknown'} is not assigned to linked issue #${linkedIssue.number}. Per CONTRIBUTING.md, comment '/claim' on the issue and await maintainer assignment before opening a ready PR.`
+        `PR author @${pr.user?.login || 'unknown'} is not assigned to linked issue #${linkedIssue.number}. Per CONTRIBUTING.md, comment '/claim' on the issue to assign yourself automatically (or request manual assignment via '/assign') before opening a ready PR.`
       );
     }
   }

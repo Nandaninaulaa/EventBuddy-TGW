@@ -5,7 +5,7 @@ import {
   isAuthorizedMaintainer,
   parseMentorAllowlist
 } from '../scripts/issue-command.mjs';
-import { buildClaimIntentMarker } from '../scripts/lib/response-templates.mjs';
+import { WHATSAPP_COMMUNITY_URL } from '../scripts/lib/constants.mjs';
 
 function makeIssueCommandClient(overrides = {}) {
   const state = {
@@ -75,6 +75,11 @@ function makeIssueCommandClient(overrides = {}) {
     },
     addAssignees: async (num, assignees) => {
       state.calls.addedAssignees.push({ num, assignees });
+      if (overrides.failAddAssignees) {
+        const err = new Error('GitHub API POST /assignees failed with HTTP 403: forbidden');
+        err.status = 403;
+        throw err;
+      }
       if (overrides.simulateRaceAssignee) {
         state.issue.assignees.push({ login: overrides.simulateRaceAssignee });
       }
@@ -137,33 +142,174 @@ describe('Issue & PR Command Automation', () => {
     );
   });
 
-  test('/claim records idempotent assignment request without auto-assigning', async () => {
-    const client = makeIssueCommandClient();
+  test('/claim automatically assigns the commenter, verifies assignment, posts WhatsApp invite, removes claim-intent flow, and is idempotent', async () => {
+    const client = makeIssueCommandClient({
+      issue: { number: 123, state: 'open', locked: false, assignees: [] }
+    });
     const res1 = await handleIssueComment({
       client,
       event: {
         action: 'created',
-        issue: { number: 25 },
-        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+        issue: { number: 123 },
+        comment: { user: { login: 'contributor123', type: 'User' }, body: '/claim' }
       }
     });
 
     assert.equal(res1.handled, true);
-    assert.equal(res1.action, 'claim_requested');
-    assert.equal(client.state.issue.assignees.length, 0);
-    assert.ok(client.state.calls.createdComments[0].body.includes(buildClaimIntentMarker('contributor-a')));
+    assert.equal(res1.action, 'claimed');
+    assert.equal(res1.assignee, 'contributor123');
+    assert.equal(client.state.calls.addedAssignees.length, 1);
+    assert.deepEqual(client.state.issue.assignees, [{ login: 'contributor123' }]);
 
-    // Second /claim by same user is idempotent
+    const confirmation = client.state.calls.createdComments[0].body;
+    assert.ok(confirmation.includes('@contributor123'));
+    assert.ok(confirmation.includes('#123'));
+    assert.ok(confirmation.includes(WHATSAPP_COMMUNITY_URL));
+    assert.ok(confirmation.includes('successfully assigned'));
+    assert.ok(!confirmation.includes('claim-request'));
+    assert.ok(!/maintainer.*confirm|\/assign @/i.test(confirmation));
+
+    // Repeated /claim by the already-assigned caller handles idempotently without re-assigning
     const res2 = await handleIssueComment({
       client,
+      event: {
+        action: 'created',
+        issue: { number: 123 },
+        comment: { user: { login: 'contributor123', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(res2.handled, false);
+    assert.equal(res2.action, 'claim_already_assigned');
+    assert.equal(client.state.calls.addedAssignees.length, 1);
+    assert.ok(client.state.calls.createdComments[1].body.includes('already assigned'));
+  });
+
+  test('/claim rejects username arguments, closed/locked issues, existing assignees, API errors, and concurrent races safely', async () => {
+    // 1. Rejects /claim @other-user
+    const argClient = makeIssueCommandClient();
+    const argRes = await handleIssueComment({
+      client: argClient,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim @someone-else' }
+      }
+    });
+    assert.equal(argRes.handled, false);
+    assert.equal(argClient.state.calls.addedAssignees.length, 0);
+
+    // 2. Closed issue
+    const closedClient = makeIssueCommandClient({ issue: { state: 'closed' } });
+    const closedRes = await handleIssueComment({
+      client: closedClient,
       event: {
         action: 'created',
         issue: { number: 25 },
         comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
       }
     });
-    assert.equal(res2.handled, false);
-    assert.equal(client.state.calls.createdComments.length, 1);
+    assert.equal(closedRes.handled, false);
+    assert.equal(closedClient.state.calls.addedAssignees.length, 0);
+    assert.ok(closedClient.state.calls.createdComments[0].body.includes('closed'));
+
+    // 3. Locked issue
+    const lockedClient = makeIssueCommandClient({ issue: { locked: true } });
+    const lockedRes = await handleIssueComment({
+      client: lockedClient,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(lockedRes.handled, false);
+    assert.equal(lockedClient.state.calls.addedAssignees.length, 0);
+    assert.ok(lockedClient.state.calls.createdComments[0].body.includes('locked'));
+
+    // 4. Existing assignee preserved
+    const existingClient = makeIssueCommandClient({ issue: { assignees: [{ login: 'first-claimer' }] } });
+    const existingRes = await handleIssueComment({
+      client: existingClient,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'second-claimer', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(existingRes.handled, false);
+    assert.equal(existingClient.state.calls.addedAssignees.length, 0);
+    assert.deepEqual(existingClient.state.issue.assignees, [{ login: 'first-claimer' }]);
+
+    // 5. Verification failure does NOT publish WhatsApp / false success
+    const unverifiedClient = makeIssueCommandClient({ skipAddAssigneesEffect: true });
+    const unverifiedRes = await handleIssueComment({
+      client: unverifiedClient,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(unverifiedRes.handled, false);
+    assert.ok(!unverifiedClient.state.calls.createdComments[0].body.includes(WHATSAPP_COMMUNITY_URL));
+
+    // 6. Assignment API error does NOT publish false success
+    const failApiClient = makeIssueCommandClient({ failAddAssignees: true });
+    await assert.rejects(
+      () =>
+        handleIssueComment({
+          client: failApiClient,
+          event: {
+            action: 'created',
+            issue: { number: 25 },
+            comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+          }
+        }),
+      /HTTP 403/
+    );
+    assert.equal(failApiClient.state.calls.createdComments.length, 0);
+
+    // 7. Concurrent claim race rolls back only automated second claimant and preserves first assignee
+    const raceClient = makeIssueCommandClient({ simulateRaceAssignee: 'first-winner' });
+    const raceRes = await handleIssueComment({
+      client: raceClient,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(raceRes.handled, false);
+    assert.equal(raceRes.action, 'claim_rolled_back_race');
+    assert.deepEqual(raceClient.state.issue.assignees, [{ login: 'first-winner' }]);
+    assert.ok(!raceClient.state.calls.createdComments[0].body.includes(WHATSAPP_COMMUNITY_URL));
+  });
+
+  test('/help and /status reflect autonomous /claim without requiring maintainer confirmation', async () => {
+    const client = makeIssueCommandClient();
+    await handleIssueComment({
+      client,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/help' }
+      }
+    });
+    await handleIssueComment({
+      client,
+      event: {
+        action: 'created',
+        issue: { number: 25 },
+        comment: { user: { login: 'contributor-a', type: 'User' }, body: '/status' }
+      }
+    });
+
+    const helpBody = client.state.calls.createdComments[0].body;
+    const statusBody = client.state.calls.createdComments[1].body;
+    assert.ok(helpBody.includes('Automatically assign yourself'));
+    assert.ok(!/approval|withdraw a claim/i.test(helpBody));
+    assert.ok(statusBody.includes('self-assign automatically'));
+    assert.ok(!/from a maintainer/i.test(statusBody));
   });
 
   test('/assign enforces maintainer/mentor authorization (rejects triage and read)', async () => {
@@ -273,7 +419,6 @@ describe('Issue & PR Command Automation', () => {
       }
     });
 
-    // Unauthorized caller
     const unauthRes = await handleIssueComment({
       client,
       event: {
@@ -285,7 +430,6 @@ describe('Issue & PR Command Automation', () => {
     assert.equal(unauthRes.handled, false);
     assert.equal(client.state.calls.addedLabels.length, 0);
 
-    // Authorized maintainer replaces conflicting levels with wocs + level 2
     const authRes = await handleIssueComment({
       client,
       event: {
