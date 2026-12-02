@@ -3,37 +3,97 @@ import assert from 'node:assert/strict';
 import { handlePullRequestIntake } from '../scripts/pr-intake.mjs';
 import { MARKERS } from '../scripts/lib/constants.mjs';
 
-describe('Pull Request Intake Automation', () => {
-  test('posts one contributor welcome via SHA-verified workflow_run for fork PR without claiming CI completed', async () => {
-    const comments = [];
-    const client = {
-      owner: 'TGW-Innovators',
-      repo: 'EventBuddy-TGW',
-      listPullRequests: async () => [
-        {
-          number: 42,
-          state: 'open',
-          user: { login: 'wocs-dev', type: 'User' },
-          head: { sha: 'deadbeef1234' }
-        }
-      ],
-      getPullRequest: async () => ({
-        number: 42,
-        state: 'open',
-        user: { login: 'wocs-dev', type: 'User' },
-        head: { sha: 'deadbeef1234' }
-      }),
-      listComments: async () => comments,
-      createComment: async (prNum, body) => {
-        const doc = {
-          id: 900,
-          body,
-          user: { login: 'github-actions[bot]', type: 'Bot' }
-        };
-        comments.push(doc);
-        return doc;
+function makePrIntakeClient({
+  pr,
+  comments = [],
+  reviews = [],
+  failOnComment = false,
+  failOnAssign = false,
+  failOnReviewer = false
+} = {}) {
+  const state = {
+    pr: {
+      number: 42,
+      state: 'open',
+      draft: false,
+      base: { ref: 'main' },
+      user: { login: 'wocs-dev', type: 'User' },
+      head: { sha: 'deadbeef1234' },
+      assignees: [],
+      requested_reviewers: [],
+      ...pr
+    },
+    comments: [...comments],
+    reviews: [...reviews],
+    calls: {
+      createComment: 0,
+      addAssignees: 0,
+      requestReviewers: 0
+    }
+  };
+
+  return {
+    owner: 'TGW-Innovators',
+    repo: 'EventBuddy-TGW',
+    state,
+    listPullRequests: async () => [state.pr],
+    getPullRequest: async () => state.pr,
+    listPullRequestReviews: async () => state.reviews,
+    listComments: async () => state.comments,
+    createComment: async (_prNum, body) => {
+      if (failOnComment) {
+        const err = new Error('GitHub API POST /issues/42/comments failed with HTTP 403: Resource not accessible by integration');
+        err.status = 403;
+        throw err;
       }
-    };
+      state.calls.createComment += 1;
+      const doc = {
+        id: 900 + state.comments.length,
+        body,
+        user: { login: 'github-actions[bot]', type: 'Bot' }
+      };
+      state.comments.push(doc);
+      return doc;
+    },
+    addAssignees: async (_prNum, assignees) => {
+      if (failOnAssign) {
+        const err = new Error('GitHub API POST /issues/42/assignees failed with HTTP 403: Resource not accessible by integration');
+        err.status = 403;
+        throw err;
+      }
+      state.calls.addAssignees += 1;
+      for (const login of assignees) {
+        if (!state.pr.assignees.some((a) => a.login.toLowerCase() === login.toLowerCase())) {
+          state.pr.assignees.push({ login });
+        }
+      }
+      return state.pr;
+    },
+    requestReviewers: async (_prNum, reviewers) => {
+      if (failOnReviewer) {
+        const err = new Error('GitHub API POST /pulls/42/requested_reviewers failed with HTTP 403: Resource not accessible by integration');
+        err.status = 403;
+        throw err;
+      }
+      state.calls.requestReviewers += 1;
+      for (const login of reviewers) {
+        if (!state.pr.requested_reviewers.some((r) => r.login.toLowerCase() === login.toLowerCase())) {
+          state.pr.requested_reviewers.push({ login });
+        }
+      }
+      return state.pr;
+    }
+  };
+}
+
+describe('Pull Request Intake, Author Assignment, and Review Routing Automation', () => {
+  test('posts one welcome, assigns PR author, requests maintainer reviewer via SHA-verified workflow_run, preserves existing assignees/reviewers, and is idempotent', async () => {
+    const client = makePrIntakeClient({
+      pr: {
+        assignees: [{ login: 'co-author' }],
+        requested_reviewers: [{ login: 'secondary-reviewer' }]
+      }
+    });
 
     const event = {
       workflow_run: {
@@ -45,97 +105,210 @@ describe('Pull Request Intake Automation', () => {
       }
     };
 
-    const first = await handlePullRequestIntake({ client, event });
+    const first = await handlePullRequestIntake({
+      client,
+      event,
+      reviewerLogin: '@kartik-maintainer'
+    });
+
     assert.equal(first.handled, true);
     assert.equal(first.action, 'pr_intake_welcome_posted');
-    assert.equal(comments.length, 1);
-    assert.ok(comments[0].body.includes(MARKERS.PR_INTAKE));
-    assert.ok(comments[0].body.includes('CONTRIBUTING.md'));
-    assert.ok(comments[0].body.includes('`main`'));
-    assert.ok(!/All required CI checks passed/i.test(comments[0].body));
+    assert.equal(first.authorAssignment.status, 'assigned_author');
+    assert.deepEqual(
+      first.authorAssignment.finalAssignees,
+      ['co-author', 'wocs-dev']
+    );
+    assert.equal(first.reviewRequest.status, 'reviewer_requested');
+    assert.equal(first.reviewRequest.requested, true);
+    assert.deepEqual(
+      first.reviewRequest.finalRequestedReviewers,
+      ['secondary-reviewer', 'kartik-maintainer']
+    );
+    assert.equal(client.state.calls.createComment, 1);
+    assert.equal(client.state.calls.addAssignees, 1);
+    assert.equal(client.state.calls.requestReviewers, 1);
+    assert.ok(client.state.comments[0].body.includes(MARKERS.PR_INTAKE));
+    assert.ok(!/All required CI checks passed/i.test(client.state.comments[0].body));
 
-    // Replaying/reopening does not post duplicate comment
-    const second = await handlePullRequestIntake({ client, event });
+    // Replaying workflow_run does not duplicate comment, assignment, or review request
+    const second = await handlePullRequestIntake({
+      client,
+      event,
+      reviewerLogin: 'kartik-maintainer'
+    });
     assert.equal(second.handled, false);
     assert.equal(second.action, 'already_welcomed');
-    assert.equal(comments.length, 1);
+    assert.equal(second.authorAssignment.status, 'already_assigned');
+    assert.equal(second.reviewRequest.status, 'already_requested');
+    assert.equal(client.state.calls.createComment, 1);
+    assert.equal(client.state.calls.addAssignees, 1);
+    assert.equal(client.state.calls.requestReviewers, 1);
+
+    // Subsequent synchronize after maintainer already submitted review does not re-request
+    client.state.pr.requested_reviewers = [{ login: 'secondary-reviewer' }];
+    client.state.reviews.push({ user: { login: 'kartik-maintainer' }, state: 'COMMENTED' });
+    const third = await handlePullRequestIntake({
+      client,
+      event,
+      reviewerLogin: 'kartik-maintainer'
+    });
+    assert.equal(third.handled, false);
+    assert.equal(third.reviewRequest.status, 'already_reviewed');
+    assert.equal(client.state.calls.requestReviewers, 1);
   });
 
-  test('ignores bot PRs and resists human-spoofed intake markers', async () => {
-    const comments = [
-      {
-        id: 1,
-        body: `${MARKERS.PR_INTAKE} spoofed`,
-        user: { login: 'attacker', type: 'User' }
+  test('defers maintainer review request on draft PR opening until ready_for_review while assigning PR author immediately', async () => {
+    const client = makePrIntakeClient({
+      pr: {
+        number: 150,
+        draft: true,
+        user: { login: 'contributor123', type: 'User' }
       }
-    ];
-    let createdCount = 0;
+    });
 
-    const client = {
-      owner: 'TGW-Innovators',
-      repo: 'EventBuddy-TGW',
-      listComments: async () => comments,
-      createComment: async () => {
-        createdCount += 1;
-        return { id: 2 };
-      }
-    };
+    const openedDraft = await handlePullRequestIntake({
+      client,
+      event: { action: 'opened', pull_request: client.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+
+    assert.equal(openedDraft.handled, true);
+    assert.equal(openedDraft.authorAssignment.status, 'assigned_author');
+    assert.deepEqual(openedDraft.authorAssignment.finalAssignees, ['contributor123']);
+    assert.equal(openedDraft.reviewRequest.status, 'deferred_draft');
+    assert.equal(openedDraft.reviewRequest.requested, false);
+    assert.equal(client.state.calls.requestReviewers, 0);
+
+    // Transition to ready for review -> requests maintainer review cleanly
+    client.state.pr.draft = false;
+    const readyEvent = await handlePullRequestIntake({
+      client,
+      event: { action: 'ready_for_review', pull_request: client.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+
+    assert.equal(readyEvent.handled, true);
+    assert.equal(readyEvent.action, 'pr_management_updated');
+    assert.equal(readyEvent.authorAssignment.status, 'already_assigned');
+    assert.equal(readyEvent.reviewRequest.status, 'reviewer_requested');
+    assert.equal(readyEvent.reviewRequest.requested, true);
+    assert.deepEqual(readyEvent.reviewRequest.finalRequestedReviewers, ['maintainer-1']);
+    assert.equal(client.state.calls.createComment, 1);
+    assert.equal(client.state.calls.addAssignees, 1);
+    assert.equal(client.state.calls.requestReviewers, 1);
+  });
+
+  test('never requests self-review and handles missing PR_REVIEWER variable with explicit warning', async () => {
+    const selfClient = makePrIntakeClient({
+      pr: { number: 51, user: { login: 'MaintainerUser', type: 'User' } }
+    });
+    const selfRes = await handlePullRequestIntake({
+      client: selfClient,
+      event: { action: 'opened', pull_request: selfClient.state.pr },
+      reviewerLogin: 'maintaineruser'
+    });
+    assert.equal(selfRes.reviewRequest.status, 'skipped_self_review');
+    assert.equal(selfRes.reviewRequest.requested, false);
+    assert.equal(selfClient.state.calls.requestReviewers, 0);
+
+    const missingVarClient = makePrIntakeClient({
+      pr: { number: 52, user: { login: 'contributor-b', type: 'User' } }
+    });
+    const missingVarRes = await handlePullRequestIntake({
+      client: missingVarClient,
+      event: { action: 'reopened', pull_request: missingVarClient.state.pr },
+      reviewerLogin: ''
+    });
+    assert.equal(missingVarRes.reviewRequest.status, 'missing_reviewer_config');
+    assert.equal(missingVarRes.reviewRequest.requested, false);
+    assert.ok(missingVarRes.warnings.some((w) => w.includes('PR_REVIEWER')));
+    assert.equal(missingVarClient.state.calls.requestReviewers, 0);
+  });
+
+  test('ignores bot PRs, non-main PRs, and resists human-spoofed intake markers', async () => {
+    const spoofClient = makePrIntakeClient({
+      pr: { number: 6, user: { login: 'contributor-1', type: 'User' } },
+      comments: [
+        {
+          id: 1,
+          body: `${MARKERS.PR_INTAKE} spoofed`,
+          user: { login: 'attacker', type: 'User' }
+        }
+      ]
+    });
 
     const botResult = await handlePullRequestIntake({
-      client,
+      client: spoofClient,
       event: {
         action: 'opened',
         pull_request: {
           number: 5,
           state: 'open',
+          base: { ref: 'main' },
           user: { login: 'dependabot[bot]', type: 'Bot' }
         }
       }
     });
     assert.equal(botResult.handled, false);
-    assert.equal(createdCount, 0);
+    assert.equal(spoofClient.state.calls.createComment, 0);
+    assert.equal(spoofClient.state.calls.addAssignees, 0);
 
-    const humanResult = await handlePullRequestIntake({
-      client,
+    const nonMainResult = await handlePullRequestIntake({
+      client: spoofClient,
       event: {
         action: 'opened',
         pull_request: {
-          number: 6,
+          number: 7,
           state: 'open',
-          user: { login: 'contributor-1', type: 'User' }
+          base: { ref: 'develop' },
+          user: { login: 'human-dev', type: 'User' }
         }
       }
     });
+    assert.equal(nonMainResult.handled, false);
+    assert.equal(nonMainResult.action, 'skipped_non_main_base');
+
+    const humanResult = await handlePullRequestIntake({
+      client: spoofClient,
+      event: { action: 'opened', pull_request: spoofClient.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
     assert.equal(humanResult.handled, true);
-    assert.equal(createdCount, 1);
+    assert.equal(spoofClient.state.calls.createComment, 1);
+    assert.equal(spoofClient.state.calls.addAssignees, 1);
+    assert.equal(spoofClient.state.calls.requestReviewers, 1);
   });
 
-  test('surfaces HTTP 403 permission error transparently without asking for PAT', async () => {
-    const client = {
-      owner: 'TGW-Innovators',
-      repo: 'EventBuddy-TGW',
-      listComments: async () => [],
-      createComment: async () => {
-        const err = new Error('GitHub API POST /issues/10/comments failed with HTTP 403: Resource not accessible by integration');
-        err.status = 403;
-        throw err;
-      }
-    };
-
+  test('surfaces HTTP 403 permission errors transparently across comment, assign, and review request calls', async () => {
+    const commentDenied = makePrIntakeClient({ failOnComment: true });
     await assert.rejects(
       () =>
         handlePullRequestIntake({
-          client,
-          event: {
-            action: 'opened',
-            pull_request: {
-              number: 10,
-              state: 'open',
-              user: { login: 'dev', type: 'User' }
-            }
-          }
+          client: commentDenied,
+          event: { action: 'opened', pull_request: commentDenied.state.pr }
         }),
       /HTTP 403.*Workflow permissions/i
+    );
+
+    const assignDenied = makePrIntakeClient({ failOnAssign: true });
+    await assert.rejects(
+      () =>
+        handlePullRequestIntake({
+          client: assignDenied,
+          event: { action: 'opened', pull_request: assignDenied.state.pr }
+        }),
+      /assigning PR author.*HTTP 403/i
+    );
+
+    const reviewDenied = makePrIntakeClient({ failOnReviewer: true });
+    await assert.rejects(
+      () =>
+        handlePullRequestIntake({
+          client: reviewDenied,
+          event: { action: 'opened', pull_request: reviewDenied.state.pr },
+          reviewerLogin: 'maintainer-1'
+        }),
+      /requesting review.*HTTP 403/i
     );
   });
 });

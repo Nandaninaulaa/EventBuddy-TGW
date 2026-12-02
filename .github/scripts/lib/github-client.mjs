@@ -103,6 +103,28 @@ export function createGitHubClient(token, repository, fetchImpl = globalThis.fet
     request,
     getIssue: (issueNumber) => request('GET', `/issues/${issueNumber}`),
     getPullRequest: (prNumber) => request('GET', `/pulls/${prNumber}`),
+    listPullRequestReviews: async (prNumber) => {
+      const allReviews = [];
+      let page = 1;
+      const perPage = 100;
+      while (true) {
+        const batch = await request(
+          'GET',
+          `/pulls/${prNumber}/reviews?per_page=${perPage}&page=${page}`
+        );
+        if (!Array.isArray(batch)) {
+          throw new Error(
+            `Unexpected non-array response listing reviews for PR #${prNumber}`
+          );
+        }
+        allReviews.push(...batch);
+        if (batch.length < perPage) break;
+        page += 1;
+      }
+      return allReviews;
+    },
+    requestReviewers: (prNumber, reviewers) =>
+      request('POST', `/pulls/${prNumber}/requested_reviewers`, { reviewers }),
     listPullRequests: async ({ state = 'open', head = undefined } = {}) => {
       const allPrs = [];
       let page = 1;
