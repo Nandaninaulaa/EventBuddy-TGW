@@ -4,7 +4,7 @@ const ScheduledEmail = require("../models/ScheduledEmail");
 const Event = require("../models/Event");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
-const { dispatchScheduledEmail } = require("../utils/scheduledEmailDispatcher");
+const { dispatchScheduledEmail, cancelScheduledEmail } = require("../utils/scheduledEmailDispatcher");
 
 // @route   POST /api/email-scheduler/event/:eventId
 // @desc    Schedule a new email (Organizer only)
@@ -104,22 +104,17 @@ router.put(
         return next(new AppError("Not authorized to cancel this email.", 403));
       }
 
-      // Cancellation and dispatch compete on the same persisted status.
-      const cancelledEmail = await ScheduledEmail.findOneAndUpdate(
-        { _id: req.params.id, status: "scheduled" },
-        { $set: { status: "cancelled" } },
-        { new: true }
-      );
-
-      if (!cancelledEmail) {
-        const currentEmail = await ScheduledEmail.findById(req.params.id);
+      // Cancellation and dispatch compete through the same atomic status transition.
+      const cancellation = await cancelScheduledEmail(req.params.id);
+      if (!cancellation.cancelled) {
         return next(
           new AppError(
-            "Cannot cancel an email with status '" + (currentEmail ? currentEmail.status : "unknown") + "'.",
+            "Cannot cancel an email with status '" + cancellation.status + "'.",
             400
           )
         );
       }
+      const cancelledEmail = cancellation.scheduledEmail;
 
       res.status(200).json({
         success: true,
