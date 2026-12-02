@@ -5,6 +5,7 @@ import { toast } from "react-hot-toast";
 import {
   Mail,
   Clock,
+  LoaderCircle,
   Send,
   X,
   Calendar,
@@ -30,6 +31,11 @@ const STATUS_CONFIG = {
     color: "bg-violet-500/10 text-violet-400 border-violet-500/20",
     icon: Clock,
     label: "Scheduled",
+  },
+  sending: {
+    color: "bg-sky-500/10 text-sky-400 border-sky-500/20",
+    icon: LoaderCircle,
+    label: "Sending",
   },
   sent: {
     color: "bg-emerald-500/10 text-emerald-400 border-emerald-500/20",
@@ -469,7 +475,7 @@ const EmailScheduler = () => {
                           <span
                             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold text-[9px] uppercase tracking-wider border ${statusInfo.color}`}
                           >
-                            <StatusIcon className="h-3 w-3" />
+                            <StatusIcon className={`h-3 w-3 ${email.status === "sending" ? "animate-spin" : ""}`} />
                             {statusInfo.label}
                           </span>
                         </td>
@@ -514,7 +520,7 @@ const EmailScheduler = () => {
                                 Retry
                               </button>
                             )}
-                            {(email.status === "sent" || email.status === "cancelled") && (
+                            {(email.status === "sent" || email.status === "cancelled" || email.status === "sending") && (
                               <span className="text-[10px] text-slate-500 italic">
                                 No actions
                               </span>
