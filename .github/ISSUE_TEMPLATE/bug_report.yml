@@ -70,7 +70,7 @@ body:
     id: environment
     attributes:
       label: Environment Info
-      description: OS version, Node.js version (supported: v22.x / v24.x), browser, or MongoDB configuration.
+      description: "OS version, Node.js version (supported: v22.x / v24.x), browser, or MongoDB configuration."
       placeholder: e.g., Windows 11, Node.js v22.14.0, Chrome 131, Local MongoDB 7.0
     validations:
       required: false
