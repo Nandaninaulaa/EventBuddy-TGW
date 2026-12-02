@@ -304,25 +304,86 @@ router.post(
           });
         }
 
-        let registration = existing;
-        if (registration) {
-          registration.status = "pending";
-          registration.registrationType = "team";
-          registration.teamName = teamName.trim();
-          registration.teamMembers = formattedMembers;
-          registration.registeredAt = new Date();
-          registration.waitlistedAt = null;
-          await registration.save();
-        } else {
-          registration = await Registration.create({
+        const registration = await runInEventTransaction(async (session) => {
+          // Serialize invite membership checks with participant registration changes.
+          await Event.updateOne(
+            { _id: event._id },
+            { $inc: { registrationRevision: 1 } },
+            { session }
+          );
+
+          const currentExisting = await Registration.findOne({
             event: event._id,
             participant: req.user.id,
-            registrationType: "team",
-            teamName: teamName.trim(),
-            teamMembers: formattedMembers,
-            status: "pending"
-          });
-        }
+          }).session(session);
+
+          if (currentExisting && currentExisting.status !== "cancelled") {
+            throw new AppError(
+              "You are already registered (or have a pending registration) for this event.",
+              400
+            );
+          }
+
+          const currentLeaderMembership = await Registration.findOne({
+            event: event._id,
+            "teamMembers.email": req.user.email.toLowerCase(),
+            participant: { $ne: req.user.id },
+            status: { $in: ["pending", "registered", "waitlisted"] },
+          }).session(session);
+
+          if (currentLeaderMembership) {
+            throw new AppError(
+              "You already have an active team invitation or registration for this event.",
+              400
+            );
+          }
+
+          for (const teammate of formattedMembers.slice(1)) {
+            const normalizedEmail = teammate.email.toLowerCase();
+            const dbUser = await User.findOne({ email: normalizedEmail }).session(session);
+            if (dbUser) teammate.user = dbUser._id;
+
+            const activeMembership = await Registration.findOne({
+              event: event._id,
+              status: { $in: ["pending", "registered", "waitlisted"] },
+              $or: [
+                { "teamMembers.email": normalizedEmail },
+                ...(dbUser ? [{ participant: dbUser._id }] : []),
+              ],
+            }).session(session);
+
+            if (activeMembership) {
+              throw new AppError(
+                "A team member already has an active registration or invitation for this event.",
+                400
+              );
+            }
+          }
+
+          if (currentExisting) {
+            currentExisting.status = "pending";
+            currentExisting.registrationType = "team";
+            currentExisting.teamName = teamName.trim();
+            currentExisting.teamMembers = formattedMembers;
+            currentExisting.registeredAt = new Date();
+            currentExisting.waitlistedAt = null;
+            return currentExisting.save({ session });
+          }
+
+          const created = await Registration.create(
+            [{
+              event: event._id,
+              participant: req.user.id,
+              registrationType: "team",
+              teamName: teamName.trim(),
+              teamMembers: formattedMembers,
+              status: "pending",
+              waitlistedAt: null,
+            }],
+            { session }
+          );
+          return created[0];
+        });
 
         // Dispatch invitation emails to teammates
         const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
