@@ -111,6 +111,12 @@ Refer to [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for the complete referenc
 
 ---
 
+## MongoDB Transactions
+
+The registration and waitlist workflow uses MongoDB transactions to keep participant-seat counters and registration states consistent under concurrent requests. MongoDB Atlas supports transactions. Local MongoDB must be configured as a replica set (a single-node replica set is sufficient); a standalone MongoDB server will reject these operations. See [docs/ENVIRONMENT.md](../docs/ENVIRONMENT.md) for setup commands.
+
+---
+
 ## 5. Running Tests
 
 ```bash
