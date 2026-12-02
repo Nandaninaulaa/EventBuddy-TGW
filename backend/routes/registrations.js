@@ -426,7 +426,7 @@ router.post(
 
         return res.status(201).json({
           success: true,
-          message: "Team registration pending. Invitations sent to all teammates.",
+          message: "Team registration pending. Invitations have been sent; when all teammates accept, the full team will be confirmed if capacity is available or added to the waitlist as one entry.",
           registration,
         });
       }
