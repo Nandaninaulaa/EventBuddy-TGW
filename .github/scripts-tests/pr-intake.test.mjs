@@ -8,8 +8,11 @@ function makePrIntakeClient({
   comments = [],
   reviews = [],
   failOnComment = false,
+  failOnListComments = false,
   failOnAssign = false,
-  failOnReviewer = false
+  skipAssignEffect = false,
+  failOnReviewer = false,
+  skipReviewerEffect = false
 } = {}) {
   const state = {
     pr: {
@@ -28,6 +31,7 @@ function makePrIntakeClient({
     calls: {
       createComment: 0,
       addAssignees: 0,
+      removeAssignees: 0,
       requestReviewers: 0
     }
   };
@@ -39,7 +43,12 @@ function makePrIntakeClient({
     listPullRequests: async () => [state.pr],
     getPullRequest: async () => state.pr,
     listPullRequestReviews: async () => state.reviews,
-    listComments: async () => state.comments,
+    listComments: async () => {
+      if (failOnListComments) {
+        throw new Error('GitHub API GET /issues/42/comments failed with HTTP 500');
+      }
+      return state.comments;
+    },
     createComment: async (_prNum, body) => {
       if (failOnComment) {
         const err = new Error('GitHub API POST /issues/42/comments failed with HTTP 403: Resource not accessible by integration');
@@ -62,11 +71,17 @@ function makePrIntakeClient({
         throw err;
       }
       state.calls.addAssignees += 1;
-      for (const login of assignees) {
-        if (!state.pr.assignees.some((a) => a.login.toLowerCase() === login.toLowerCase())) {
-          state.pr.assignees.push({ login });
+      if (!skipAssignEffect) {
+        for (const login of assignees) {
+          if (!state.pr.assignees.some((a) => a.login.toLowerCase() === login.toLowerCase())) {
+            state.pr.assignees.push({ login });
+          }
         }
       }
+      return state.pr;
+    },
+    removeAssignees: async () => {
+      state.calls.removeAssignees += 1;
       return state.pr;
     },
     requestReviewers: async (_prNum, reviewers) => {
@@ -76,9 +91,11 @@ function makePrIntakeClient({
         throw err;
       }
       state.calls.requestReviewers += 1;
-      for (const login of reviewers) {
-        if (!state.pr.requested_reviewers.some((r) => r.login.toLowerCase() === login.toLowerCase())) {
-          state.pr.requested_reviewers.push({ login });
+      if (!skipReviewerEffect) {
+        for (const login of reviewers) {
+          if (!state.pr.requested_reviewers.some((r) => r.login.toLowerCase() === login.toLowerCase())) {
+            state.pr.requested_reviewers.push({ login });
+          }
         }
       }
       return state.pr;
@@ -111,8 +128,10 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       reviewerLogin: '@kartik-maintainer'
     });
 
+    assert.equal(first.ok, true);
     assert.equal(first.handled, true);
     assert.equal(first.action, 'pr_intake_welcome_posted');
+    assert.equal(first.errors.length, 0);
     assert.equal(first.authorAssignment.status, 'assigned_author');
     assert.deepEqual(
       first.authorAssignment.finalAssignees,
@@ -136,6 +155,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       event,
       reviewerLogin: 'kartik-maintainer'
     });
+    assert.equal(second.ok, true);
     assert.equal(second.handled, false);
     assert.equal(second.action, 'already_welcomed');
     assert.equal(second.authorAssignment.status, 'already_assigned');
@@ -152,6 +172,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       event,
       reviewerLogin: 'kartik-maintainer'
     });
+    assert.equal(third.ok, true);
     assert.equal(third.handled, false);
     assert.equal(third.reviewRequest.status, 'already_reviewed');
     assert.equal(client.state.calls.requestReviewers, 1);
@@ -172,6 +193,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       reviewerLogin: 'maintainer-1'
     });
 
+    assert.equal(openedDraft.ok, true);
     assert.equal(openedDraft.handled, true);
     assert.equal(openedDraft.authorAssignment.status, 'assigned_author');
     assert.deepEqual(openedDraft.authorAssignment.finalAssignees, ['contributor123']);
@@ -187,6 +209,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       reviewerLogin: 'maintainer-1'
     });
 
+    assert.equal(readyEvent.ok, true);
     assert.equal(readyEvent.handled, true);
     assert.equal(readyEvent.action, 'pr_management_updated');
     assert.equal(readyEvent.authorAssignment.status, 'already_assigned');
@@ -207,6 +230,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       event: { action: 'opened', pull_request: selfClient.state.pr },
       reviewerLogin: 'maintaineruser'
     });
+    assert.equal(selfRes.ok, true);
     assert.equal(selfRes.reviewRequest.status, 'skipped_self_review');
     assert.equal(selfRes.reviewRequest.requested, false);
     assert.equal(selfClient.state.calls.requestReviewers, 0);
@@ -219,6 +243,7 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       event: { action: 'reopened', pull_request: missingVarClient.state.pr },
       reviewerLogin: ''
     });
+    assert.equal(missingVarRes.ok, true);
     assert.equal(missingVarRes.reviewRequest.status, 'missing_reviewer_config');
     assert.equal(missingVarRes.reviewRequest.requested, false);
     assert.ok(missingVarRes.warnings.some((w) => w.includes('PR_REVIEWER')));
@@ -273,42 +298,96 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
       event: { action: 'opened', pull_request: spoofClient.state.pr },
       reviewerLogin: 'maintainer-1'
     });
+    assert.equal(humanResult.ok, true);
     assert.equal(humanResult.handled, true);
     assert.equal(spoofClient.state.calls.createComment, 1);
     assert.equal(spoofClient.state.calls.addAssignees, 1);
     assert.equal(spoofClient.state.calls.requestReviewers, 1);
   });
 
-  test('surfaces HTTP 403 permission errors transparently across comment, assign, and review request calls', async () => {
+  test('runs welcome, author assignment, and reviewer routing independently when any operation fails', async () => {
+    // 1. Welcome comment fails -> author assignment and reviewer request STILL succeed
     const commentDenied = makePrIntakeClient({ failOnComment: true });
-    await assert.rejects(
-      () =>
-        handlePullRequestIntake({
-          client: commentDenied,
-          event: { action: 'opened', pull_request: commentDenied.state.pr }
-        }),
-      /HTTP 403.*Workflow permissions/i
-    );
+    const r1 = await handlePullRequestIntake({
+      client: commentDenied,
+      event: { action: 'opened', pull_request: commentDenied.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(r1.ok, false);
+    assert.equal(r1.action, 'pr_intake_partial_failure');
+    assert.equal(r1.welcome.ok, false);
+    assert.equal(r1.welcome.failed, true);
+    assert.equal(r1.welcome.mutated, false);
+    assert.match(r1.welcome.error, /HTTP 403.*Workflow permissions/i);
+    assert.equal(r1.authorAssignment.ok, true);
+    assert.equal(r1.authorAssignment.status, 'assigned_author');
+    assert.deepEqual(commentDenied.state.pr.assignees, [{ login: 'wocs-dev' }]);
+    assert.equal(r1.reviewRequest.ok, true);
+    assert.equal(r1.reviewRequest.requested, true);
+    assert.deepEqual(commentDenied.state.pr.requested_reviewers, [{ login: 'maintainer-1' }]);
+    assert.equal(r1.errors.length, 1);
 
+    // 2. Author assignment fails -> welcome comment and reviewer request STILL succeed
     const assignDenied = makePrIntakeClient({ failOnAssign: true });
-    await assert.rejects(
-      () =>
-        handlePullRequestIntake({
-          client: assignDenied,
-          event: { action: 'opened', pull_request: assignDenied.state.pr }
-        }),
-      /assigning PR author.*HTTP 403/i
-    );
+    const r2 = await handlePullRequestIntake({
+      client: assignDenied,
+      event: { action: 'opened', pull_request: assignDenied.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.action, 'pr_intake_partial_failure');
+    assert.equal(r2.welcome.ok, true);
+    assert.equal(r2.welcome.mutated, true);
+    assert.equal(r2.authorAssignment.ok, false);
+    assert.equal(r2.authorAssignment.failed, true);
+    assert.equal(r2.authorAssignment.mutated, false);
+    assert.match(r2.authorAssignment.error, /assigning PR author.*HTTP 403/i);
+    assert.equal(r2.reviewRequest.ok, true);
+    assert.equal(r2.reviewRequest.requested, true);
+    assert.deepEqual(assignDenied.state.pr.requested_reviewers, [{ login: 'maintainer-1' }]);
+    assert.equal(r2.errors.length, 1);
 
+    // 3. Reviewer request fails -> welcome comment and PR author assignment are NOT undone
     const reviewDenied = makePrIntakeClient({ failOnReviewer: true });
-    await assert.rejects(
-      () =>
-        handlePullRequestIntake({
-          client: reviewDenied,
-          event: { action: 'opened', pull_request: reviewDenied.state.pr },
-          reviewerLogin: 'maintainer-1'
-        }),
-      /requesting review.*HTTP 403/i
-    );
+    const r3 = await handlePullRequestIntake({
+      client: reviewDenied,
+      event: { action: 'opened', pull_request: reviewDenied.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(r3.ok, false);
+    assert.equal(r3.action, 'pr_intake_partial_failure');
+    assert.equal(r3.welcome.ok, true);
+    assert.equal(r3.authorAssignment.ok, true);
+    assert.equal(r3.authorAssignment.status, 'assigned_author');
+    assert.deepEqual(reviewDenied.state.pr.assignees, [{ login: 'wocs-dev' }]);
+    assert.equal(reviewDenied.state.calls.removeAssignees, 0);
+    assert.equal(r3.reviewRequest.ok, false);
+    assert.equal(r3.reviewRequest.failed, true);
+    assert.equal(r3.reviewRequest.requested, false);
+    assert.match(r3.reviewRequest.error, /requesting review.*HTTP 403/i);
+    assert.equal(r3.errors.length, 1);
+
+    // 4. All three operations fail or fail API verification -> all errors reported, zero false success
+    const allFailClient = makePrIntakeClient({
+      failOnListComments: true,
+      skipAssignEffect: true,
+      skipReviewerEffect: true
+    });
+    const r4 = await handlePullRequestIntake({
+      client: allFailClient,
+      event: { action: 'opened', pull_request: allFailClient.state.pr },
+      reviewerLogin: 'maintainer-1'
+    });
+    assert.equal(r4.ok, false);
+    assert.equal(r4.handled, false);
+    assert.equal(r4.action, 'pr_intake_failed');
+    assert.equal(r4.welcome.ok, false);
+    assert.equal(r4.authorAssignment.ok, false);
+    assert.equal(r4.reviewRequest.ok, false);
+    assert.equal(r4.reviewRequest.requested, false);
+    assert.equal(r4.errors.length, 3);
+    assert.ok(r4.errors.some((e) => /HTTP 500/.test(e)));
+    assert.ok(r4.errors.some((e) => /assignee verification failed/i.test(e)));
+    assert.ok(r4.errors.some((e) => /reviewer verification failed/i.test(e)));
   });
 });

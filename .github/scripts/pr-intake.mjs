@@ -2,7 +2,7 @@
  * Pull request intake, author assignment, and maintainer review-request automation.
  * Runs in trusted default-branch context (`workflow_run` / `workflow_dispatch`).
  *
- * Responsibilities:
+ * Responsibilities (executed independently so one failure never blocks others):
  * 1. Post one idempotent contributor onboarding welcome comment without claiming CI passed.
  * 2. Automatically assign the PR author while preserving existing PR assignees.
  * 3. Request review from configured repository maintainer (`vars.PR_REVIEWER`),
@@ -72,8 +72,101 @@ export function normalizeReviewerLogin(rawReviewer) {
 }
 
 /**
+ * Posts one idempotent PR onboarding welcome comment without throwing into sibling steps.
+ */
+async function ensureWelcomeCommentPosted({ client, pr }) {
+  try {
+    const existingComments = await client.listComments(pr.number);
+    const alreadyWelcomed = existingComments.some(
+      (c) =>
+        isTrustedBotComment(c) &&
+        typeof c.body === 'string' &&
+        (c.body.includes(MARKERS.PR_INTAKE) || c.body.includes(MARKERS.PR_WELCOME))
+    );
+
+    if (alreadyWelcomed) {
+      return {
+        ok: true,
+        failed: false,
+        mutated: false,
+        status: 'already_welcomed',
+        commentId: null
+      };
+    }
+
+    const body = welcomePullRequestComment(
+      pr.user.login,
+      pr.number,
+      client.owner,
+      client.repo
+    );
+
+    try {
+      const created = await client.createComment(pr.number, body);
+      return {
+        ok: true,
+        failed: false,
+        mutated: true,
+        status: 'pr_intake_welcome_posted',
+        commentId: created?.id || null
+      };
+    } catch (err) {
+      if (isPermissionDeniedError(err)) {
+        return {
+          ok: false,
+          failed: true,
+          mutated: false,
+          status: 'failed',
+          commentId: null,
+          error: `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions). (${err.message})`
+        };
+      }
+
+      const afterComments = await client.listComments(pr.number).catch(() => null);
+      const landed = Array.isArray(afterComments)
+        ? afterComments.find(
+            (c) =>
+              isTrustedBotComment(c) &&
+              typeof c.body === 'string' &&
+              c.body.includes(MARKERS.PR_INTAKE)
+          )
+        : null;
+
+      if (landed) {
+        return {
+          ok: true,
+          failed: false,
+          mutated: true,
+          reconciled: true,
+          status: 'pr_intake_welcome_posted',
+          commentId: landed.id
+        };
+      }
+
+      return {
+        ok: false,
+        failed: true,
+        mutated: false,
+        status: 'failed',
+        commentId: null,
+        error: `Failed to post PR welcome comment on PR #${pr.number}: ${err?.message || err}`
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      failed: true,
+      mutated: false,
+      status: 'failed',
+      commentId: null,
+      error: `Failed to inspect/post PR welcome comment on PR #${pr.number}: ${err?.message || err}`
+    };
+  }
+}
+
+/**
  * Ensures the PR author is assigned to the PR while preserving existing assignees
- * and verifying final state from GitHub API metadata.
+ * and verifying final state from GitHub API metadata. Never throws into sibling steps.
  */
 export async function ensurePullRequestAuthorAssigned({ client, pr }) {
   const authorLogin = pr.user?.login;
@@ -82,6 +175,8 @@ export async function ensurePullRequestAuthorAssigned({ client, pr }) {
 
   if (existingLower.has(authorLogin.toLowerCase())) {
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       status: 'already_assigned',
       finalAssignees: existingAssignees
@@ -90,42 +185,61 @@ export async function ensurePullRequestAuthorAssigned({ client, pr }) {
 
   try {
     await client.addAssignees(pr.number, [authorLogin]);
-  } catch (err) {
-    if (isPermissionDeniedError(err)) {
-      throw new Error(
-        `GitHub denied assigning PR author @${authorLogin} on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and verify Settings -> Actions -> General -> Workflow permissions. (${err.message})`
-      );
+
+    const verifiedPr = await client.getPullRequest(pr.number);
+    const finalAssignees = extractLogins(verifiedPr?.assignees);
+    const finalLower = new Set(finalAssignees.map((l) => l.toLowerCase()));
+
+    if (!finalLower.has(authorLogin.toLowerCase())) {
+      return {
+        ok: false,
+        failed: true,
+        mutated: false,
+        status: 'failed',
+        finalAssignees,
+        error: `PR assignee verification failed on PR #${pr.number}: author @${authorLogin} was absent after assignment.`
+      };
     }
-    throw err;
+
+    const dropped = existingAssignees.filter((l) => !finalLower.has(l.toLowerCase()));
+    if (dropped.length > 0) {
+      return {
+        ok: false,
+        failed: true,
+        mutated: false,
+        status: 'failed',
+        finalAssignees,
+        error: `PR assignee verification failed on PR #${pr.number}: existing assignees [${dropped.join(', ')}] were not preserved.`
+      };
+    }
+
+    return {
+      ok: true,
+      failed: false,
+      mutated: true,
+      status: 'assigned_author',
+      finalAssignees
+    };
+  } catch (err) {
+    const message = isPermissionDeniedError(err)
+      ? `GitHub denied assigning PR author @${authorLogin} on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and verify Settings -> Actions -> General -> Workflow permissions. (${err.message})`
+      : `Failed to assign PR author @${authorLogin} on PR #${pr.number}: ${err?.message || err}`;
+
+    return {
+      ok: false,
+      failed: true,
+      mutated: false,
+      status: 'failed',
+      finalAssignees: existingAssignees,
+      error: message
+    };
   }
-
-  const verifiedPr = await client.getPullRequest(pr.number);
-  const finalAssignees = extractLogins(verifiedPr?.assignees);
-  const finalLower = new Set(finalAssignees.map((l) => l.toLowerCase()));
-
-  if (!finalLower.has(authorLogin.toLowerCase())) {
-    throw new Error(
-      `PR assignee verification failed on PR #${pr.number}: author @${authorLogin} was absent after assignment.`
-    );
-  }
-
-  const dropped = existingAssignees.filter((l) => !finalLower.has(l.toLowerCase()));
-  if (dropped.length > 0) {
-    throw new Error(
-      `PR assignee verification failed on PR #${pr.number}: existing assignees [${dropped.join(', ')}] were not preserved.`
-    );
-  }
-
-  return {
-    mutated: true,
-    status: 'assigned_author',
-    finalAssignees
-  };
 }
 
 /**
  * Requests a review from the configured repository maintainer unless the PR is
  * a draft, the maintainer is the PR author, or review was already requested/submitted.
+ * Verifies final state from GitHub API metadata and never throws into sibling steps.
  */
 export async function ensureMaintainerReviewRequested({
   client,
@@ -134,16 +248,19 @@ export async function ensureMaintainerReviewRequested({
 }) {
   const warnings = [];
   const parsedReviewer = normalizeReviewerLogin(reviewerLogin);
+  const existingReviewers = extractLogins(pr.requested_reviewers);
 
   if (!parsedReviewer.configured) {
     warnings.push(
       `Repository variable 'PR_REVIEWER' is not configured. Skipping automatic maintainer review request for PR #${pr.number}; add vars.PR_REVIEWER in repository Settings -> Secrets and variables -> Actions -> Variables.`
     );
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       requested: false,
       status: 'missing_reviewer_config',
-      finalRequestedReviewers: extractLogins(pr.requested_reviewers),
+      finalRequestedReviewers: existingReviewers,
       warnings
     };
   }
@@ -153,20 +270,23 @@ export async function ensureMaintainerReviewRequested({
       `Configured PR_REVIEWER '${reviewerLogin}' is not a valid GitHub username. Skipping automatic maintainer review request for PR #${pr.number}.`
     );
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       requested: false,
       status: 'invalid_reviewer_config',
-      finalRequestedReviewers: extractLogins(pr.requested_reviewers),
+      finalRequestedReviewers: existingReviewers,
       warnings
     };
   }
 
   const targetReviewer = parsedReviewer.login;
-  const existingReviewers = extractLogins(pr.requested_reviewers);
   const existingLower = new Set(existingReviewers.map((l) => l.toLowerCase()));
 
   if (pr.draft) {
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       requested: false,
       status: 'deferred_draft',
@@ -178,6 +298,8 @@ export async function ensureMaintainerReviewRequested({
 
   if (pr.user?.login && targetReviewer.toLowerCase() === pr.user.login.toLowerCase()) {
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       requested: false,
       status: 'skipped_self_review',
@@ -189,6 +311,8 @@ export async function ensureMaintainerReviewRequested({
 
   if (existingLower.has(targetReviewer.toLowerCase())) {
     return {
+      ok: true,
+      failed: false,
       mutated: false,
       requested: true,
       status: 'already_requested',
@@ -198,59 +322,88 @@ export async function ensureMaintainerReviewRequested({
     };
   }
 
-  if (typeof client.listPullRequestReviews === 'function') {
-    const existingReviews = await client.listPullRequestReviews(pr.number);
-    const alreadyReviewed = (Array.isArray(existingReviews) ? existingReviews : []).some(
-      (rev) => rev?.user?.login?.toLowerCase() === targetReviewer.toLowerCase()
-    );
-    if (alreadyReviewed) {
+  try {
+    if (typeof client.listPullRequestReviews === 'function') {
+      const existingReviews = await client.listPullRequestReviews(pr.number);
+      const alreadyReviewed = (Array.isArray(existingReviews) ? existingReviews : []).some(
+        (rev) => rev?.user?.login?.toLowerCase() === targetReviewer.toLowerCase()
+      );
+      if (alreadyReviewed) {
+        return {
+          ok: true,
+          failed: false,
+          mutated: false,
+          requested: false,
+          status: 'already_reviewed',
+          reviewer: targetReviewer,
+          finalRequestedReviewers: existingReviewers,
+          warnings
+        };
+      }
+    }
+
+    await client.requestReviewers(pr.number, [targetReviewer]);
+
+    const verifiedPr = await client.getPullRequest(pr.number);
+    const finalRequestedReviewers = extractLogins(verifiedPr?.requested_reviewers);
+    const finalLower = new Set(finalRequestedReviewers.map((l) => l.toLowerCase()));
+
+    if (!finalLower.has(targetReviewer.toLowerCase())) {
       return {
+        ok: false,
+        failed: true,
         mutated: false,
         requested: false,
-        status: 'already_reviewed',
+        status: 'failed',
         reviewer: targetReviewer,
-        finalRequestedReviewers: existingReviewers,
-        warnings
+        finalRequestedReviewers,
+        warnings,
+        error: `PR reviewer verification failed on PR #${pr.number}: @${targetReviewer} was absent from requested_reviewers after mutation.`
       };
     }
-  }
 
-  try {
-    await client.requestReviewers(pr.number, [targetReviewer]);
-  } catch (err) {
-    if (isPermissionDeniedError(err)) {
-      throw new Error(
-        `GitHub denied requesting review from @${targetReviewer} on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and verify Settings -> Actions -> General -> Workflow permissions. (${err.message})`
-      );
+    const dropped = existingReviewers.filter((l) => !finalLower.has(l.toLowerCase()));
+    if (dropped.length > 0) {
+      return {
+        ok: false,
+        failed: true,
+        mutated: false,
+        requested: false,
+        status: 'failed',
+        reviewer: targetReviewer,
+        finalRequestedReviewers,
+        warnings,
+        error: `PR reviewer verification failed on PR #${pr.number}: existing requested reviewers [${dropped.join(', ')}] were not preserved.`
+      };
     }
-    throw err;
+
+    return {
+      ok: true,
+      failed: false,
+      mutated: true,
+      requested: true,
+      status: 'reviewer_requested',
+      reviewer: targetReviewer,
+      finalRequestedReviewers,
+      warnings
+    };
+  } catch (err) {
+    const message = isPermissionDeniedError(err)
+      ? `GitHub denied requesting review from @${targetReviewer} on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and verify Settings -> Actions -> General -> Workflow permissions. (${err.message})`
+      : `Failed to request review from @${targetReviewer} on PR #${pr.number}: ${err?.message || err}`;
+
+    return {
+      ok: false,
+      failed: true,
+      mutated: false,
+      requested: false,
+      status: 'failed',
+      reviewer: targetReviewer,
+      finalRequestedReviewers: existingReviewers,
+      warnings,
+      error: message
+    };
   }
-
-  const verifiedPr = await client.getPullRequest(pr.number);
-  const finalRequestedReviewers = extractLogins(verifiedPr?.requested_reviewers);
-  const finalLower = new Set(finalRequestedReviewers.map((l) => l.toLowerCase()));
-
-  if (!finalLower.has(targetReviewer.toLowerCase())) {
-    throw new Error(
-      `PR reviewer verification failed on PR #${pr.number}: @${targetReviewer} was absent from requested_reviewers after mutation.`
-    );
-  }
-
-  const dropped = existingReviewers.filter((l) => !finalLower.has(l.toLowerCase()));
-  if (dropped.length > 0) {
-    throw new Error(
-      `PR reviewer verification failed on PR #${pr.number}: existing requested reviewers [${dropped.join(', ')}] were not preserved.`
-    );
-  }
-
-  return {
-    mutated: true,
-    requested: true,
-    status: 'reviewer_requested',
-    reviewer: targetReviewer,
-    finalRequestedReviewers,
-    warnings
-  };
 }
 
 /**
@@ -270,10 +423,12 @@ export async function handlePullRequestIntake({
     const parsedNum = parseInt(String(dispatchNum), 10);
     if (!Number.isInteger(parsedNum) || parsedNum <= 0) {
       return {
+        ok: true,
         handled: false,
         action: 'skipped_invalid_dispatch',
         reason: `Invalid dispatch PR number: ${dispatchNum}`,
-        warnings: []
+        warnings: [],
+        errors: []
       };
     }
     pr = await client.getPullRequest(parsedNum);
@@ -286,10 +441,12 @@ export async function handlePullRequestIntake({
     });
     if (!resolution.verified || !resolution.prNumber) {
       return {
+        ok: true,
         handled: false,
         action: 'skipped_unresolved_workflow_run',
         reason: resolution.reason || 'Could not verify associated PR for workflow_run',
-        warnings: []
+        warnings: [],
+        errors: []
       };
     }
     pr = resolution.pr?.user ? resolution.pr : await client.getPullRequest(resolution.prNumber);
@@ -297,51 +454,61 @@ export async function handlePullRequestIntake({
 
   if (!pr || !pr.number) {
     return {
+      ok: true,
       handled: false,
       action: 'skipped_missing_pr',
       reason: 'No pull request found in event payload',
-      warnings: []
+      warnings: [],
+      errors: []
     };
   }
 
   if (event.action && !event.workflow_run && !SUPPORTED_DIRECT_PR_ACTIONS.has(event.action)) {
     return {
+      ok: true,
       handled: false,
       action: 'skipped_unsupported_action',
       reason: `Ignored pull request action: ${event.action}`,
-      warnings: []
+      warnings: [],
+      errors: []
     };
   }
 
   if (pr.state && pr.state !== 'open') {
     return {
+      ok: true,
       handled: false,
       action: 'skipped_closed_pr',
       reason: `PR #${pr.number} is not open (${pr.state})`,
-      warnings: []
+      warnings: [],
+      errors: []
     };
   }
 
   if (isBotUser(pr.user)) {
     return {
+      ok: true,
       handled: false,
       action: 'skipped_bot_author',
       reason: 'Ignored bot-authored pull request',
-      warnings: []
+      warnings: [],
+      errors: []
     };
   }
 
   if (pr.base?.ref && pr.base.ref !== 'main') {
     return {
+      ok: true,
       handled: false,
       action: 'skipped_non_main_base',
       prNumber: pr.number,
       reason: `PR #${pr.number} targets '${pr.base.ref}' rather than 'main'`,
-      warnings: []
+      warnings: [],
+      errors: []
     };
   }
 
-  // Ensure fresh PR metadata (assignees, requested_reviewers, draft) when available
+  // Ensure fresh PR metadata (assignees, requested_reviewers, draft) when incomplete
   if (
     typeof client.getPullRequest === 'function' &&
     (!Array.isArray(pr.assignees) || !Array.isArray(pr.requested_reviewers))
@@ -349,70 +516,9 @@ export async function handlePullRequestIntake({
     pr = await client.getPullRequest(pr.number);
   }
 
-  // 1. Idempotent onboarding welcome comment
-  const existingComments = await client.listComments(pr.number);
-  const alreadyWelcomed = existingComments.some(
-    (c) =>
-      isTrustedBotComment(c) &&
-      typeof c.body === 'string' &&
-      (c.body.includes(MARKERS.PR_INTAKE) || c.body.includes(MARKERS.PR_WELCOME))
-  );
-
-  let welcomeResult = {
-    mutated: false,
-    status: 'already_welcomed',
-    commentId: null
-  };
-
-  if (!alreadyWelcomed) {
-    const body = welcomePullRequestComment(
-      pr.user.login,
-      pr.number,
-      client.owner,
-      client.repo
-    );
-
-    try {
-      const created = await client.createComment(pr.number, body);
-      welcomeResult = {
-        mutated: true,
-        status: 'pr_intake_welcome_posted',
-        commentId: created?.id || null
-      };
-    } catch (err) {
-      if (isPermissionDeniedError(err)) {
-        throw new Error(
-          `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions). (${err.message})`
-        );
-      }
-
-      const afterComments = await client.listComments(pr.number).catch(() => null);
-      const landed = Array.isArray(afterComments)
-        ? afterComments.find(
-            (c) =>
-              isTrustedBotComment(c) &&
-              typeof c.body === 'string' &&
-              c.body.includes(MARKERS.PR_INTAKE)
-          )
-        : null;
-
-      if (!landed) {
-        throw err;
-      }
-
-      welcomeResult = {
-        mutated: true,
-        reconciled: true,
-        status: 'pr_intake_welcome_posted',
-        commentId: landed.id
-      };
-    }
-  }
-
-  // 2. Assign PR author (always runs on open PRs, including drafts)
+  // Execute all three operations independently so a failure in one never prevents the others
+  const welcome = await ensureWelcomeCommentPosted({ client, pr });
   const authorAssignment = await ensurePullRequestAuthorAssigned({ client, pr });
-
-  // 3. Request maintainer review (deferred on drafts until ready_for_review)
   const reviewRequest = await ensureMaintainerReviewRequested({
     client,
     pr,
@@ -420,26 +526,41 @@ export async function handlePullRequestIntake({
   });
 
   const warnings = [...(reviewRequest.warnings || [])];
-  const anyMutation =
-    welcomeResult.mutated || authorAssignment.mutated || reviewRequest.mutated;
+  const errors = [
+    welcome.error,
+    authorAssignment.error,
+    reviewRequest.error
+  ].filter(Boolean);
 
-  const action = welcomeResult.mutated
-    ? 'pr_intake_welcome_posted'
-    : anyMutation
-    ? 'pr_management_updated'
-    : 'already_welcomed';
+  const anyMutation =
+    welcome.mutated || authorAssignment.mutated || reviewRequest.mutated;
+
+  let action;
+  if (errors.length > 0) {
+    action = anyMutation ? 'pr_intake_partial_failure' : 'pr_intake_failed';
+  } else if (welcome.mutated) {
+    action = 'pr_intake_welcome_posted';
+  } else if (anyMutation) {
+    action = 'pr_management_updated';
+  } else {
+    action = 'already_welcomed';
+  }
 
   return {
+    ok: errors.length === 0,
     handled: anyMutation,
     action,
     prNumber: pr.number,
-    commentId: welcomeResult.commentId,
-    ...(welcomeResult.reconciled ? { reconciled: true } : {}),
-    welcome: welcomeResult,
+    commentId: welcome.commentId,
+    ...(welcome.reconciled ? { reconciled: true } : {}),
+    welcome,
     authorAssignment,
     reviewRequest,
     warnings,
-    ...(anyMutation ? {} : { reason: 'PR welcome comment, assignee, and reviewer state already up to date' })
+    errors,
+    ...(errors.length === 0 && !anyMutation
+      ? { reason: 'PR welcome comment, assignee, and reviewer state already up to date' }
+      : {})
   };
 }
 
@@ -466,7 +587,13 @@ if (process.env.GITHUB_EVENT_PATH && process.argv[1]?.endsWith('pr-intake.mjs'))
       for (const warn of result.warnings || []) {
         console.warn(`::warning::${warn}`);
       }
+      for (const errMsg of result.errors || []) {
+        console.error(`::error::${errMsg}`);
+      }
       console.log('PR intake result:', JSON.stringify(result));
+      if (result.ok === false) {
+        process.exit(1);
+      }
     } catch (err) {
       console.error('Fatal error during PR intake:', err?.message || err);
       process.exit(1);
