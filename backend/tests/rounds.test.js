@@ -97,6 +97,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     RoundFind: Round.find,
     RegistrationFindOne: Registration.findOne,
     SubmissionFindOne: Submission.findOne,
+    SubmissionFindOneAndUpdate: Submission.findOneAndUpdate,
     SubmissionFind: Submission.find,
     SubmissionUpdateMany: Submission.updateMany,
     Enqueue: screeningQueue.enqueue,
@@ -171,6 +172,16 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
       };
       return q;
     };
+    Submission.findOneAndUpdate = async (filter, update) => {
+      const found = mockSubmissions.find((s) => {
+        if (filter._id && s._id !== filter._id.toString()) return false;
+        if (filter.status?.$ne && s.status === filter.status.$ne) return false;
+        return true;
+      });
+      if (!found) return null;
+      Object.assign(found, update.$set || {});
+      return found;
+    };
     Submission.updateMany = async (filter, update) => {
       const inSet = filter._id?.$in ? new Set(filter._id.$in.map(String)) : null;
       for (const s of mockSubmissions) {
@@ -203,6 +214,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     Round.find = orig.RoundFind;
     Registration.findOne = orig.RegistrationFindOne;
     Submission.findOne = orig.SubmissionFindOne;
+    Submission.findOneAndUpdate = orig.SubmissionFindOneAndUpdate;
     Submission.find = orig.SubmissionFind;
     Submission.updateMany = orig.SubmissionUpdateMany;
     screeningQueue.enqueue = orig.Enqueue;
