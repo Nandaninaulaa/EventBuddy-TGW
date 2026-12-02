@@ -163,7 +163,12 @@ const submissionSchema = new mongoose.Schema(
     screeningStatus: {
       type: String,
       enum: ["queued", "processing", "completed", "failed"],
-      default: "queued",
+      default: function () {
+        if (this.aiProcessedAt || this.status === "screened") return "completed";
+        if (this.status === "screening") return "processing";
+        if (this.status === "screening_pending") return "queued";
+        return null;
+      },
     },
     screeningAttempts: {
       type: Number,
