@@ -1,4 +1,6 @@
 const { Server } = require("socket.io");
+const { createAdapter: createRedisAdapter } = require("@socket.io/redis-adapter");
+const { createClient: createRedisClient } = require("@redis/client");
 const jwt = require("jsonwebtoken");
 const User = require("../models/User");
 const Event = require("../models/Event");
@@ -7,6 +9,53 @@ const Registration = require("../models/Registration");
 const Submission = require("../models/Submission");
 
 let io = null;
+
+const getSocketUser = (socket) => socket?.user || socket?.data?.user || null;
+
+const serializeSocketUser = (user) => ({
+  _id: user._id.toString(),
+  role: user.role,
+  name: user.name,
+  email: user.email,
+  isVerified: user.isVerified !== false,
+});
+
+const userRoom = (userId) => "user_" + userId.toString();
+
+/** Fetches authenticated sockets by private user rooms across all adapter nodes. */
+const fetchSocketsForUsers = async (userIds) => {
+  if (!io) return [];
+  const ids = [...new Set(Array.from(userIds || []).filter(Boolean).map((id) => (id._id || id).toString()))];
+  if (ids.length === 0) return [];
+  const groups = await Promise.all(ids.map((id) => io.in(userRoom(id)).fetchSockets()));
+  const sockets = new Map();
+  for (const group of groups) {
+    for (const socket of group) {
+      const user = getSocketUser(socket);
+      if (user?._id && ids.includes(user._id.toString())) sockets.set(socket.id, socket);
+    }
+  }
+  return Array.from(sockets.values());
+};
+
+/** Connects the optional Redis adapter before the HTTP server starts listening. */
+const configureRedisAdapter = async (socketServer, redisUrl) => {
+  const pubClient = createRedisClient({ url: redisUrl });
+  const subClient = pubClient.duplicate();
+  for (const client of [pubClient, subClient]) {
+    client.on("error", (error) => console.error("[Socket.io] Redis client error:", error.message));
+  }
+  try {
+    await Promise.all([pubClient.connect(), subClient.connect()]);
+    socketServer.adapter(createRedisAdapter(pubClient, subClient));
+    socketServer.redisClients = [pubClient, subClient];
+    console.log("[Socket.io] Redis adapter connected; cross-instance sync enabled.");
+    return true;
+  } catch (error) {
+    await Promise.allSettled([pubClient, subClient].map((client) => client.isOpen ? client.quit() : Promise.resolve()));
+    throw new Error("Unable to initialize the Socket.IO Redis adapter: " + error.message);
+  }
+};
 
 /**
  * Checks whether an authenticated user has organizer, administrator, or
@@ -685,16 +734,14 @@ const revokeRegistrationAccess = async (eventId, userIdOrIds) => {
       event.status !== "draft" &&
       event.status !== "cancelled";
 
-    for (const socket of io.sockets.sockets.values()) {
-      if (
-        !socket.user ||
-        !socket.user._id ||
-        socket.user.isVerified === false
-      ) {
+    const sockets = await fetchSocketsForUsers(targetUserIds);
+    for (const socket of sockets) {
+      const socketUser = getSocketUser(socket);
+      if (!socketUser || !socketUser._id || socketUser.isVerified === false) {
         continue;
       }
 
-      const sUserId = socket.user._id.toString();
+      const sUserId = socketUser._id.toString();
       if (!targetUserIds.has(sUserId)) continue;
 
       const commId = community ? community._id.toString() : null;
@@ -756,12 +803,13 @@ const revokeRegistrationAccessForRecord = async (registration) => {
       let preserve = false;
 
       // Check connected socket user if available for staff/role preservation
-      for (const socket of io.sockets.sockets.values()) {
+      for (const socket of await fetchSocketsForUsers([uid])) {
+        const connectedUser = getSocketUser(socket);
         if (
-          socket.user &&
-          socket.user._id &&
-          socket.user._id.toString() === uid &&
-          isPrivilegedEventUser(event, socket.user)
+          connectedUser &&
+          connectedUser._id &&
+          connectedUser._id.toString() === uid &&
+          isPrivilegedEventUser(event, connectedUser)
         ) {
           preserve = true;
           break;
@@ -820,7 +868,7 @@ const revokeRegistrationAccessForRecord = async (registration) => {
  * shortlisted announcement rooms upon removal or rejection from a shortlist.
  * Preserves public and registered rooms.
  */
-const revokeShortlistAccess = (eventId, userIdOrIds) => {
+const revokeShortlistAccess = async (eventId, userIdOrIds) => {
   if (!io || !eventId || !userIdOrIds) return;
 
   const rawList = Array.isArray(userIdOrIds)
@@ -838,16 +886,14 @@ const revokeShortlistAccess = (eventId, userIdOrIds) => {
   try {
     const sEventId = eventId.toString();
 
-    for (const socket of io.sockets.sockets.values()) {
-      if (
-        !socket.user ||
-        !socket.user._id ||
-        socket.user.isVerified === false
-      ) {
+    const sockets = await fetchSocketsForUsers(targetUserIds);
+    for (const socket of sockets) {
+      const socketUser = getSocketUser(socket);
+      if (!socketUser || !socketUser._id || socketUser.isVerified === false) {
         continue;
       }
 
-      const sUserId = socket.user._id.toString();
+      const sUserId = socketUser._id.toString();
       if (!targetUserIds.has(sUserId)) continue;
 
       if (
@@ -942,7 +988,7 @@ const revokeShortlistAccessForRecord = async (submission) => {
     }
 
     if (eligibleToRevoke.length > 0) {
-      revokeShortlistAccess(eventId, eligibleToRevoke);
+      await revokeShortlistAccess(eventId, eligibleToRevoke);
     }
   } catch (err) {
     console.error("[Socket.io] revokeShortlistAccessForRecord error:", err);
@@ -970,7 +1016,11 @@ const reconcileEventSockets = async (eventId) => {
 
     const commId = community ? community._id.toString() : null;
 
-    for (const socket of io.sockets.sockets.values()) {
+    const subscribedRooms = ["event_" + sEventId];
+    if (commId) subscribedRooms.push("community_" + commId);
+    const sockets = await io.in(subscribedRooms).fetchSockets();
+
+    for (const socket of sockets) {
       const hasEventSub =
         socket.subscribedEvents?.has(sEventId) ||
         socket.rooms.has(`event_${sEventId}`) ||
@@ -981,7 +1031,7 @@ const reconcileEventSockets = async (eventId) => {
       const hasCommSub =
         commId &&
         (socket.rooms.has(`community_${commId}`) ||
-          Array.from(socket.authorizedChannels || []).some((r) =>
+          Array.from(socket.rooms || []).some((r) =>
             r.startsWith(`channel_${commId}_`)
           ));
 
@@ -999,7 +1049,7 @@ const reconcileEventSockets = async (eventId) => {
           socket.subscribedEvents?.delete(sEventId);
           revoked = true;
         } else {
-          const access = await verifyEventAccess(sEventId, socket.user);
+          const access = await verifyEventAccess(sEventId, getSocketUser(socket));
           if (!access.allowed) {
             socket.leave(`event_${sEventId}`);
             socket.leave(`event_${sEventId}_public`);
@@ -1046,7 +1096,7 @@ const reconcileEventSockets = async (eventId) => {
           const chAccess = await verifyCommunityChannelAccess(
             commId,
             firstCh,
-            socket.user
+            getSocketUser(socket)
           );
           if (!chAccess.allowed) {
             if (leaveSocketCommunityRooms(socket, community)) {
@@ -1080,6 +1130,12 @@ const initSocket = (httpServer) => {
       credentials: true,
     },
   });
+
+  const redisUrl = process.env.REDIS_URL?.trim();
+  io.redisReady = redisUrl ? configureRedisAdapter(io, redisUrl) : Promise.resolve(false);
+  if (!redisUrl && process.env.NODE_ENV === "production") {
+    console.warn("[Socket.io] REDIS_URL is not configured; real-time rooms remain process-local.");
+  }
 
   // Authentication Middleware for incoming socket connections
   io.use(async (socket, next) => {
@@ -1152,6 +1208,7 @@ const initSocket = (httpServer) => {
       }
 
       socket.user = user;
+      socket.data.user = serializeSocketUser(user);
       socket.isGuest = false;
       next();
     } catch (err) {
@@ -1162,6 +1219,15 @@ const initSocket = (httpServer) => {
   });
 
   io.on("connection", (socket) => {
+    // Register a private room so any replica can locate this verified user socket.
+    socket.userRoomReady = socket.data.user?._id
+      ? Promise.resolve(socket.join(userRoom(socket.data.user._id)))
+      : Promise.resolve();
+    socket.userRoomReady.catch((error) => {
+      console.error("[Socket.io] Failed to register private user room:", error);
+      socket.disconnect(true);
+    });
+
     // Track authorized subscriptions per socket instance for state binding and cleanup
     socket.authorizedChannels = new Set();
     socket.authorizedChannelMeta = new Map();
@@ -1174,6 +1240,7 @@ const initSocket = (httpServer) => {
     // Join Event Room (Subscribes to live timer and audience-separated announcement tiers)
     socket.on("join_event", async (data, callback) => {
       try {
+        await socket.userRoomReady;
         const eventId =
           typeof data === "object" && data !== null ? data.eventId : data;
 
@@ -1246,6 +1313,7 @@ const initSocket = (httpServer) => {
     // Join Community Channel Room (for live chat & polls)
     socket.on("join_channel", async (data, callback) => {
       try {
+        await socket.userRoomReady;
         let communityId = null;
         let channelId = null;
 
