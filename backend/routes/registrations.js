@@ -125,11 +125,24 @@ router.post(
             );
           }
 
-          const reservedEvent = await reserveSeatsInSession(event._id, 1, session);
-          const status = reservedEvent ? "registered" : "waitlisted";
           const now = new Date();
-          let registration;
+          const queuedAhead = await Registration.exists({
+            event: event._id,
+            status: "waitlisted",
+          }).session(session);
 
+          let status;
+          let promoted = [];
+          if (queuedAhead) {
+            // A new entry cannot bypass people already waiting, even if a seat
+            // has become free before the promotion worker ran.
+            status = "waitlisted";
+          } else {
+            const reservedEvent = await reserveSeatsInSession(event._id, 1, session);
+            status = reservedEvent ? "registered" : "waitlisted";
+          }
+
+          let registration;
           if (currentExisting) {
             currentExisting.status = status;
             currentExisting.registrationType = "solo";
@@ -153,33 +166,53 @@ router.post(
             registration = created[0];
           }
 
-          return { registration, status };
+          if (queuedAhead) {
+            promoted = await promoteWaitlistedInSession(event._id, session);
+            registration = await Registration.findById(registration._id).session(session);
+          }
+
+          return { registration, status: registration.status, promoted };
         });
+
+        if (outcome.promoted.length > 0) {
+          await notifyPromotedRegistrations(outcome.promoted, event.title);
+        }
 
         if (outcome.status === "waitlisted") {
           await notifyRegistrationStatus(outcome.registration, event.title);
           return res.status(201).json({
             success: true,
             status: "waitlisted",
-            message: "This event is full. You have been added to the waitlist and will be notified if a seat becomes available.",
+            message: "This event is full or earlier waitlist entries have priority. You have been added to the waitlist and will be notified if a seat becomes available.",
             registration: outcome.registration,
           });
         }
 
-        try {
-          await emailService.sendRegistrationConfirmationEmail(
-            req.user.email,
-            req.user.name,
-            event.title
-          );
-        } catch (mailErr) {
-          console.error("Failed to send confirmation email:", mailErr);
+        if (
+          outcome.status === "registered" &&
+          !outcome.promoted.some(
+            (entry) => entry._id.toString() === outcome.registration._id.toString()
+          )
+        ) {
+          try {
+            await emailService.sendRegistrationConfirmationEmail(
+              req.user.email,
+              req.user.name,
+              event.title
+            );
+          } catch (mailErr) {
+            console.error("Failed to send confirmation email:", mailErr);
+          }
         }
 
         return res.status(201).json({
           success: true,
           status: "registered",
-          message: "Registered successfully as a Solo competitor!",
+          message: outcome.promoted.some(
+            (entry) => entry._id.toString() === outcome.registration._id.toString()
+          )
+            ? "A seat became available and your waitlist entry has been promoted. Your registration is confirmed."
+            : "Registered successfully as a Solo competitor!",
           registration: outcome.registration,
         });
       }
