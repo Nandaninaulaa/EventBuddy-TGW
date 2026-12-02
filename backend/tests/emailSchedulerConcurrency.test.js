@@ -26,7 +26,7 @@ function createInMemoryModel(initialEmail) {
 
   return {
     async findOneAndUpdate(filter, update) {
-      const now = filter.$or
+      const now = (filter.$or || [])
         .flatMap((branch) => branch.$or || [])
         .find((item) => item.processingLeaseUntil && item.processingLeaseUntil.$lte);
       const claimTime = now ? now.processingLeaseUntil.$lte : new Date();
