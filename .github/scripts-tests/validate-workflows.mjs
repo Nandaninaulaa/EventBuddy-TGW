@@ -62,7 +62,7 @@ function validateWorkflows() {
       'pull-request-policy.yml': { contents: 'read', 'pull-requests': 'read', 'issues': 'read' },
       'pull-request-label-check.yml': { contents: 'read', 'pull-requests': 'read', 'issues': 'read' },
       'pull-request-intake.yml': { contents: 'read', 'pull-requests': 'write' },
-      'pull-request-labeler.yml': { contents: 'read', 'pull-requests': 'write' },
+      'pull-request-labeler.yml': { contents: 'read', issues: 'read', 'pull-requests': 'write' },
       'pull-request-summary.yml': { contents: 'read', actions: 'read', 'pull-requests': 'write' }
     };
 
