@@ -231,4 +231,52 @@ describe('Pull Request Policy Validator', () => {
     assert.ok(incompleteRes.errors.some((e) => e.includes("Required PR template section 'Implementation / Changes Summary'")));
     assert.ok(incompleteRes.errors.some((e) => e.includes("Required PR template section 'Testing & Verification'")));
   });
+
+  test('rejects dependabot[bot] PR carrying wocs, single difficulty, or conflicting difficulty labels', async () => {
+    const wocsRes = await validatePullRequestPolicy({
+      client: makePolicyClient({
+        pr: {
+          base: { ref: 'main' },
+          user: { login: 'dependabot[bot]', type: 'Bot' },
+          body: 'Bumps postcss.',
+          labels: [{ name: 'dependencies' }, { name: 'wocs' }]
+        }
+      }),
+      prNumber: 27
+    });
+    assert.equal(wocsRes.ok, false);
+    assert.equal(wocsRes.isDependabot, true);
+    assert.ok(wocsRes.errors.some((e) => e.includes('must not carry WOCS or difficulty labels')));
+
+    const singleLevelRes = await validatePullRequestPolicy({
+      client: makePolicyClient({
+        pr: {
+          base: { ref: 'main' },
+          user: { login: 'dependabot[bot]', type: 'Bot' },
+          body: 'Bumps postcss.',
+          labels: [{ name: 'level 2' }]
+        }
+      }),
+      prNumber: 28
+    });
+    assert.equal(singleLevelRes.ok, false);
+    assert.equal(singleLevelRes.isDependabot, true);
+    assert.ok(singleLevelRes.errors.some((e) => e.includes('must not carry WOCS or difficulty labels')));
+
+    const conflictLevelRes = await validatePullRequestPolicy({
+      client: makePolicyClient({
+        pr: {
+          base: { ref: 'main' },
+          user: { login: 'dependabot[bot]', type: 'Bot' },
+          body: 'Bumps postcss.',
+          labels: [{ name: 'level 1' }, { name: 'level 3' }]
+        }
+      }),
+      prNumber: 29
+    });
+    assert.equal(conflictLevelRes.ok, false);
+    assert.equal(conflictLevelRes.isDependabot, true);
+    assert.ok(conflictLevelRes.errors.some((e) => e.includes('Conflicting WOCS level labels')));
+    assert.ok(conflictLevelRes.errors.some((e) => e.includes('must not carry WOCS or difficulty labels')));
+  });
 });

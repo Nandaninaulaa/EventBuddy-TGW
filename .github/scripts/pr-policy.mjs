@@ -57,7 +57,7 @@ export function extractSectionContent(body, headings) {
  * @param {object} params
  * @param {ReturnType<typeof createGitHubClient>} params.client
  * @param {number} params.prNumber
- * @returns {Promise<{ ok: boolean, isDraft: boolean, isWocs: boolean, errors: string[], warnings: string[] }>}
+ * @returns {Promise<{ ok: boolean, isDraft: boolean, isWocs: boolean, isDependabot?: boolean, errors: string[], warnings: string[] }>}
  */
 export async function validatePullRequestPolicy({ client, prNumber }) {
   const pr = await client.getPullRequest(prNumber);
@@ -84,14 +84,21 @@ export async function validatePullRequestPolicy({ client, prNumber }) {
   }
 
   // Narrowly scoped exemption strictly for GitHub Dependabot (`dependabot[bot]`)
-  // Still requires targeting `main`; exempts contributor issue, assignment, and template checks.
+  // Still requires targeting `main`; explicitly rejects WOCS/difficulty labels while exempting contributor issue, assignment, and template checks.
   const isDependabot = pr.user?.login === 'dependabot[bot]';
   if (isDependabot) {
-    const isWocs = prLabels.includes(WOCS_PROGRAM_LABEL) || prLevelLabels.length > 0;
+    const disallowedWocsLabels = prLabels.filter(
+      (l) => l === WOCS_PROGRAM_LABEL || WOCS_LEVEL_LABELS.includes(l)
+    );
+    if (disallowedWocsLabels.length > 0) {
+      errors.push(
+        `Dependabot PR #${prNumber} must not carry WOCS or difficulty labels (${disallowedWocsLabels.join(', ')}).`
+      );
+    }
     return {
       ok: errors.length === 0,
       isDraft: Boolean(pr.draft),
-      isWocs,
+      isWocs: disallowedWocsLabels.length > 0,
       isDependabot: true,
       errors,
       warnings
