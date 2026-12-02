@@ -156,6 +156,9 @@ async function withModelStubs(eventState, waitlist, callback) {
     maxParticipants: eventState.maxParticipants,
     registeredParticipantCount: eventState.registeredParticipantCount,
     registrationRevision: 0,
+    async save() {
+      return this;
+    },
   };
 
   Event.findById = () => ({
@@ -191,20 +194,34 @@ async function withModelStubs(eventState, waitlist, callback) {
     return { ...event };
   };
 
-  Registration.find = () => ({
-    sort(sortSpec) {
-      const dateValue = (value) => value ? new Date(value).getTime() : 0;
-      waitlist.sort((left, right) => {
-        const primary = dateValue(left.waitlistedAt) - dateValue(right.waitlistedAt);
-        if (primary !== 0) return primary;
-        const secondary = dateValue(left.registeredAt) - dateValue(right.registeredAt);
-        if (secondary !== 0) return secondary;
-        return String(left._id).localeCompare(String(right._id));
-      });
-      return this;
-    },
-    session: async () => waitlist,
-  });
+  Registration.find = () => {
+    const query = {
+      select() {
+        return this;
+      },
+      sort() {
+        const dateValue = (value) => value ? new Date(value).getTime() : 0;
+        waitlist.sort((left, right) => {
+          const primary = dateValue(left.waitlistedAt) - dateValue(right.waitlistedAt);
+          if (primary !== 0) return primary;
+          const secondary = dateValue(left.registeredAt) - dateValue(right.registeredAt);
+          if (secondary !== 0) return secondary;
+          return String(left._id).localeCompare(String(right._id));
+        });
+        return this;
+      },
+      session() {
+        return this;
+      },
+      lean() {
+        return this;
+      },
+      then(resolve, reject) {
+        return Promise.resolve(waitlist).then(resolve, reject);
+      },
+    };
+    return query;
+  };
 
   Registration.findOneAndUpdate = async (filter, update) => {
     const registration = waitlist.find(
