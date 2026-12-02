@@ -31,10 +31,13 @@ function createInMemoryModel(initialEmail) {
         .find((item) => item.processingLeaseUntil && item.processingLeaseUntil.$lte);
       const claimTime = now ? now.processingLeaseUntil.$lte : new Date();
 
-      if (
-        String(filter._id) !== String(email._id) ||
-        !filter.$or.some((branch) => matchesEligibleState(branch, claimTime))
-      ) {
+      const matchesFilter = filter.$or
+        ? filter.$or.some((branch) => matchesEligibleState(branch, claimTime))
+        : Object.entries(filter).every(([key, value]) => key === "_id"
+          ? String(value) === String(email._id)
+          : email[key] === value);
+
+      if (String(filter._id) !== String(email._id) || !matchesFilter) {
         return null;
       }
 
@@ -288,4 +291,61 @@ test("failed recipient delivery is counted and error logs do not expose addresse
   assert.equal(result.scheduledEmail.failedCount, 1);
   assert.match(result.scheduledEmail.errorLog, /Recipient #1: SMTP unavailable/);
   assert.ok(!result.scheduledEmail.errorLog.includes("private.person@example.com"));
+});
+
+
+test("atomic cancellation wins over a later manual dispatch", async () => {
+  const model = createInMemoryModel(scheduledEmail());
+  let sendCount = 0;
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    sendMail: async () => {
+      sendCount += 1;
+    },
+  });
+
+  const cancellation = await dispatcher.cancelScheduledEmail("scheduled-email-1");
+  const dispatch = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+
+  assert.equal(cancellation.cancelled, true);
+  assert.equal(cancellation.status, "cancelled");
+  assert.equal(dispatch.claimed, false);
+  assert.equal(dispatch.status, "cancelled");
+  assert.equal(sendCount, 0);
+});
+
+test("cancellation cannot change an email after a dispatcher has claimed it", async () => {
+  const model = createInMemoryModel(scheduledEmail());
+  let notifyStarted;
+  const started = new Promise((resolve) => {
+    notifyStarted = resolve;
+  });
+  let releaseSend;
+  const sendGate = new Promise((resolve) => {
+    releaseSend = resolve;
+  });
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [recipients[0]],
+    sendMail: async () => {
+      notifyStarted();
+      await sendGate;
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const dispatchPromise = dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+  await started;
+
+  const cancellation = await dispatcher.cancelScheduledEmail("scheduled-email-1");
+  assert.equal(cancellation.cancelled, false);
+  assert.equal(cancellation.status, "sending");
+
+  releaseSend();
+  const result = await dispatchPromise;
+  assert.equal(result.scheduledEmail.status, "sent");
 });
