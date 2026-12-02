@@ -42,6 +42,37 @@ function selectNextEligible(waitlist, occupiedSeats, maxParticipants) {
   ) || null;
 }
 
+function planWaitlistPromotion(waitlist, occupiedSeats, maxParticipants) {
+  const remaining = waitlist.slice();
+  const promoted = [];
+  let plannedSeatCount = occupiedSeats;
+
+  while (remaining.length > 0) {
+    const candidate = selectNextEligible(
+      remaining,
+      plannedSeatCount,
+      maxParticipants
+    );
+    if (!candidate) break;
+
+    const index = remaining.findIndex(
+      (entry) => entry._id?.toString() === candidate._id?.toString()
+    );
+    remaining.splice(index, 1);
+    promoted.push(candidate);
+    plannedSeatCount += getRegistrationSeatCount(candidate);
+  }
+
+  return {
+    promoted,
+    occupiedSeats: plannedSeatCount,
+  };
+}
+
+function getSeatCountAfterCancellation(occupiedSeats, registration) {
+  return Math.max(0, occupiedSeats - getRegistrationSeatCount(registration));
+}
+
 async function ensureRegisteredSeatCount(eventId, session) {
   const event = await Event.findById(eventId).session(session);
   if (!event) {
@@ -153,25 +184,14 @@ async function promoteWaitlistedInSession(eventId, session) {
     .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 })
     .session(session);
 
-  const remaining = waiting.slice();
+  const promotionPlan = planWaitlistPromotion(
+    waiting,
+    occupiedSeats,
+    event.maxParticipants
+  );
   const promoted = [];
 
-  while (remaining.length > 0) {
-    const candidate = selectNextEligible(
-      remaining,
-      occupiedSeats,
-      event.maxParticipants
-    );
-
-    if (!candidate) {
-      break;
-    }
-
-    const candidateIndex = remaining.findIndex(
-      (entry) => entry._id.toString() === candidate._id.toString()
-    );
-    remaining.splice(candidateIndex, 1);
-
+  for (const candidate of promotionPlan.promoted) {
     const seats = getRegistrationSeatCount(candidate);
     const reservation = await reserveSeatsInSession(eventId, seats, session);
 
@@ -247,6 +267,8 @@ module.exports = {
   hasUnlimitedCapacity,
   canFitSeats,
   selectNextEligible,
+  planWaitlistPromotion,
+  getSeatCountAfterCancellation,
   ensureRegisteredSeatCount,
   reserveSeatsInSession,
   releaseSeatsInSession,
