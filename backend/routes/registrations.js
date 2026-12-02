@@ -7,6 +7,46 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const emailService = require("../utils/emailService");
 
+// Per-event mutex to serialize capacity checks and prevent concurrent overbooking
+const eventCapacityLocks = new Map();
+
+async function withEventCapacityLock(eventId, fn) {
+  const key = String(eventId);
+  const prev = eventCapacityLocks.get(key) || Promise.resolve();
+  let release;
+  const next = new Promise((resolve) => {
+    release = resolve;
+  });
+  eventCapacityLocks.set(key, next);
+  try {
+    await prev;
+    return await fn();
+  } finally {
+    release();
+    if (eventCapacityLocks.get(key) === next) {
+      eventCapacityLocks.delete(key);
+    }
+  }
+}
+
+/**
+ * Count total participant seats occupied or reserved for an event.
+ * Both "registered" and "pending" (team invitations) reserve seats; "cancelled" does not.
+ * Solo = 1 seat; Team = 1 (leader) + teamMembers.length seats.
+ */
+async function getOccupiedParticipantCount(eventId) {
+  const activeRegistrations = await Registration.find(
+    { event: eventId, status: { $in: ["registered", "pending"] } },
+    "registrationType teamMembers"
+  );
+  return activeRegistrations.reduce((total, reg) => {
+    if (reg.registrationType === "team" && Array.isArray(reg.teamMembers)) {
+      return total + 1 + reg.teamMembers.length;
+    }
+    return total + 1;
+  }, 0);
+}
+
 // @route   POST /api/registrations/event/:eventId
 // @desc    Register for an event (Solo or Team format)
 router.post(
@@ -32,28 +72,30 @@ router.post(
         return next(new AppError("Registration period has concluded.", 400));
       }
 
-      // Check max slots
-      if (event.maxParticipants) {
-        const currentCount = await Registration.countDocuments({
-          event: event._id,
-          status: "registered",
-        });
-        if (currentCount >= event.maxParticipants) {
-          return next(new AppError("This event is fully booked.", 400));
-        }
-      }
-
-      // Check existing registration
-      const existing = await Registration.findOne({
-        event: event._id,
-        participant: req.user.id,
-      });
-
-      if (existing && existing.status !== "cancelled") {
-        return next(new AppError("You are already registered (or have a pending registration) for this event.", 400));
-      }
-
       const { registrationType, teamName, teamMembers } = req.body;
+      const incomingSeats =
+        registrationType === "team" && Array.isArray(teamMembers)
+          ? 1 + teamMembers.length
+          : 1;
+
+      return await withEventCapacityLock(event._id, async () => {
+        // Check existing registration first so re-registration doesn't double-count
+        const existing = await Registration.findOne({
+          event: event._id,
+          participant: req.user.id,
+        });
+
+        if (existing && existing.status !== "cancelled") {
+          return next(new AppError("You are already registered (or have a pending registration) for this event.", 400));
+        }
+
+        // Check max participant seats (counting solo + team members + pending reservations)
+        if (event.maxParticipants) {
+          const occupiedSeats = await getOccupiedParticipantCount(event._id);
+          if (occupiedSeats + incomingSeats > event.maxParticipants) {
+            return next(new AppError("This event is fully booked.", 400));
+          }
+        }
 
       // Validate Registration Formats
       if (registrationType === "solo") {
@@ -199,6 +241,7 @@ router.post(
       }
 
       return next(new AppError("Invalid registration type selected.", 400));
+      });
     } catch (err) {
       if (err.code === 11000) {
         return next(new AppError("You are already registered for this event.", 400));
@@ -492,5 +535,8 @@ router.get(
     }
   }
 );
+
+router.getOccupiedParticipantCount = getOccupiedParticipantCount;
+router.withEventCapacityLock = withEventCapacityLock;
 
 module.exports = router;
