@@ -197,7 +197,7 @@ export async function handlePullRequestLabeling({
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       throw new Error(
-        `GitHub denied adding category labels [${labelsToApply.join(', ')}] to PR #${prNumber} with HTTP 403. Ensure pull-request-labeler.yml runs with 'issues: write' in trusted default-branch context and verify Settings -> Actions -> General -> Workflow permissions.`
+        `GitHub denied adding category labels [${labelsToApply.join(', ')}] to PR #${prNumber} with HTTP 403. Ensure pull-request-labeler.yml runs with 'pull-requests: write' in trusted default-branch context and verify Settings -> Actions -> General -> Workflow permissions. (${err.message})`
       );
     }
     throw err;
