@@ -6,6 +6,66 @@ const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const emailService = require("../utils/emailService");
+const {
+  getRegistrationSeatCount,
+  reserveSeatsInSession,
+  releaseSeatsInSession,
+  promoteWaitlistedInSession,
+  runInEventTransaction,
+  promoteWaitlistedRegistrations,
+} = require("../utils/waitlistService");
+
+async function notifyRegistrationStatus(registration, eventTitle, promoted = false) {
+  const teamRecipients =
+    registration.registrationType === "team" && Array.isArray(registration.teamMembers)
+      ? registration.teamMembers
+      : null;
+
+  let recipients = teamRecipients;
+  if (!recipients) {
+    const participant = await User.findById(registration.participant).select("name email");
+    recipients = participant ? [{ name: participant.name, email: participant.email }] : [];
+  }
+
+  const uniqueRecipients = new Map();
+  for (const recipient of recipients) {
+    const email = String(recipient.email || "").trim().toLowerCase();
+    if (email && !uniqueRecipients.has(email)) {
+      uniqueRecipients.set(email, {
+        email,
+        name: recipient.name || "Participant",
+      });
+    }
+  }
+
+  for (const recipient of uniqueRecipients.values()) {
+    try {
+      if (promoted) {
+        await emailService.sendWaitlistPromotionEmail(
+          recipient.email,
+          recipient.name,
+          eventTitle,
+          registration.teamName || ""
+        );
+      } else {
+        await emailService.sendWaitlistJoinedEmail(
+          recipient.email,
+          recipient.name,
+          eventTitle,
+          registration.teamName || ""
+        );
+      }
+    } catch (mailErr) {
+      console.error("Failed to send waitlist status email:", mailErr?.message || mailErr);
+    }
+  }
+}
+
+async function notifyPromotedRegistrations(registrations, eventTitle) {
+  for (const registration of registrations) {
+    await notifyRegistrationStatus(registration, eventTitle, true);
+  }
+}
 
 // @route   POST /api/registrations/event/:eventId
 // @desc    Register for an event (Solo or Team format)
@@ -32,16 +92,7 @@ router.post(
         return next(new AppError("Registration period has concluded.", 400));
       }
 
-      // Check max slots
-      if (event.maxParticipants) {
-        const currentCount = await Registration.countDocuments({
-          event: event._id,
-          status: "registered",
-        });
-        if (currentCount >= event.maxParticipants) {
-          return next(new AppError("This event is fully booked.", 400));
-        }
-      }
+      // Capacity is reserved atomically below; full events accept waitlist entries.
 
       // Check existing registration
       const existing = await Registration.findOne({
@@ -61,34 +112,75 @@ router.post(
           return next(new AppError("This event does not permit Solo registrations.", 400));
         }
 
-        let registration = existing;
-        if (registration) {
-          registration.status = "registered";
-          registration.registrationType = "solo";
-          registration.teamName = "";
-          registration.teamMembers = [];
-          registration.registeredAt = new Date();
-          await registration.save();
-        } else {
-          registration = await Registration.create({
+        const outcome = await runInEventTransaction(async (session) => {
+          const currentExisting = await Registration.findOne({
             event: event._id,
             participant: req.user.id,
-            registrationType: "solo",
-            status: "registered"
+          }).session(session);
+
+          if (currentExisting && currentExisting.status !== "cancelled") {
+            throw new AppError(
+              "You are already registered (or have a pending registration) for this event.",
+              400
+            );
+          }
+
+          const reservedEvent = await reserveSeatsInSession(event._id, 1, session);
+          const status = reservedEvent ? "registered" : "waitlisted";
+          const now = new Date();
+          let registration;
+
+          if (currentExisting) {
+            currentExisting.status = status;
+            currentExisting.registrationType = "solo";
+            currentExisting.teamName = "";
+            currentExisting.teamMembers = [];
+            currentExisting.registeredAt = now;
+            currentExisting.waitlistedAt = status === "waitlisted" ? now : null;
+            registration = await currentExisting.save({ session });
+          } else {
+            const created = await Registration.create(
+              [{
+                event: event._id,
+                participant: req.user.id,
+                registrationType: "solo",
+                status,
+                registeredAt: now,
+                waitlistedAt: status === "waitlisted" ? now : null,
+              }],
+              { session }
+            );
+            registration = created[0];
+          }
+
+          return { registration, status };
+        });
+
+        if (outcome.status === "waitlisted") {
+          await notifyRegistrationStatus(outcome.registration, event.title);
+          return res.status(201).json({
+            success: true,
+            status: "waitlisted",
+            message: "This event is full. You have been added to the waitlist and will be notified if a seat becomes available.",
+            registration: outcome.registration,
           });
         }
 
-        // Send confirmation email
         try {
-          await emailService.sendRegistrationConfirmationEmail(req.user.email, req.user.name, event.title);
+          await emailService.sendRegistrationConfirmationEmail(
+            req.user.email,
+            req.user.name,
+            event.title
+          );
         } catch (mailErr) {
           console.error("Failed to send confirmation email:", mailErr);
         }
 
         return res.status(201).json({
           success: true,
+          status: "registered",
           message: "Registered successfully as a Solo competitor!",
-          registration,
+          registration: outcome.registration,
         });
       }
 
