@@ -29,6 +29,7 @@ const EventDetail = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [isRegistered, setIsRegistered] = useState(false);
   const [isPending, setIsPending] = useState(false);
+  const [isWaitlisted, setIsWaitlisted] = useState(false);
   const [checkingRegistration, setCheckingRegistration] = useState(false);
   const [showTeamDrawer, setShowTeamDrawer] = useState(false);
   const [socket, setSocket] = useState(null);
@@ -81,6 +82,7 @@ const EventDetail = () => {
         if (res.data && res.data.success) {
           setIsRegistered(res.data.isRegistered);
           setIsPending(res.data.isPending);
+          setIsWaitlisted(res.data.isWaitlisted);
         }
       } catch (err) {
         console.error("Error checking registration status", err);
@@ -466,6 +468,15 @@ const EventDetail = () => {
                     <span>Submit Project</span>
                     <ArrowRight className="h-4 w-4" />
                   </Link>
+                </div>
+              ) : isWaitlisted ? (
+                <div className="flex items-center gap-3">
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-violet-500/10 text-violet-300 border border-violet-500/20 px-3 py-1.5 rounded-lg flex items-center gap-1.5">
+                    <Clock className="h-4 w-4" /> Waitlisted
+                  </span>
+                  <span className="text-xs text-slate-400">
+                    Your place is in the event queue. We will notify you if a seat becomes available.
+                  </span>
                 </div>
               ) : isPending ? (
                 // Pending registration (team invites pending)
