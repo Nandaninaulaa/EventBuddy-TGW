@@ -570,17 +570,43 @@ router.delete(
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const registration = await Registration.findOne({
-        event: req.params.eventId,
-        participant: req.user.id,
+      const outcome = await runInEventTransaction(async (session) => {
+        const registration = await Registration.findOne({
+          event: req.params.eventId,
+          participant: req.user.id,
+        }).session(session);
+
+        if (!registration) {
+          throw new AppError("No registration found for this event.", 404);
+        }
+
+        const wasRegistered = registration.status === "registered";
+        if (wasRegistered) {
+          await releaseSeatsInSession(
+            registration.event,
+            getRegistrationSeatCount(registration),
+            session
+          );
+        }
+
+        registration.status = "cancelled";
+        registration.waitlistedAt = null;
+        await registration.save({ session });
+
+        const promoted = wasRegistered
+          ? await promoteWaitlistedInSession(registration.event, session)
+          : [];
+
+        return { registration, promoted };
       });
 
-      if (!registration) {
-        return next(new AppError("No registration found for this event.", 404));
+      if (outcome.promoted.length > 0) {
+        const cancelledEvent = await Event.findById(req.params.eventId).select("title");
+        await notifyPromotedRegistrations(
+          outcome.promoted,
+          cancelledEvent?.title || "the event"
+        );
       }
-
-      registration.status = "cancelled";
-      await registration.save();
 
       // Revoke real-time socket authorization for all affected account-linked members
       try {
