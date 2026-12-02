@@ -324,8 +324,9 @@ class ScreeningQueue {
       }
 
       console.log("[Screening Queue] Calling OpenRouter for evaluation...");
+      submission.extractedText = text;
       const evaluation = await aiService.evaluateSubmission(
-        { ...submission.toObject?.(), ...submission, extractedText: text },
+        submission,
         trackName
       );
 
