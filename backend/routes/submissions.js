@@ -586,8 +586,18 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Mark all as screening_pending (clearing stale shortlist state safely) and enqueue
+      // Keep live worker-owned jobs untouched. Their lease heartbeat protects
+      // them from duplicate batch claims; expired or legacy jobs are recoverable
+      // through the queue scanner.
+      let enqueuedCount = 0;
+      let skippedActiveCount = 0;
+
       for (const sub of submissions) {
+        if (screeningQueue.hasActiveLease(sub)) {
+          skippedActiveCount += 1;
+          continue;
+        }
+
         const transition = applySubmissionStatusTransition(sub, "screening_pending");
         if (typeof sub.save === "function") {
           await sub.save();
@@ -603,12 +613,14 @@ router.post(
           }
         }
         await screeningQueue.enqueue(sub._id);
+        enqueuedCount += 1;
       }
 
       res.status(200).json({
         success: true,
-        message: `Successfully enqueued ${submissions.length} submissions for AI screening.`,
-        count: submissions.length
+        message: `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
+        count: enqueuedCount,
+        skippedActiveCount,
       });
     } catch (err) {
       next(err);
