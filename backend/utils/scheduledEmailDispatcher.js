@@ -147,9 +147,15 @@ function createScheduledEmailDispatcher(options = {}) {
 
     const renewLease = async () => {
       if (leaseLost) throw new ClaimLostError();
-      const result = await Model.updateOne(lockFilter, {
-        $set: { processingLeaseUntil: new Date(clock().getTime() + leaseMs) },
-      });
+      let result;
+      try {
+        result = await Model.updateOne(lockFilter, {
+          $set: { processingLeaseUntil: new Date(clock().getTime() + leaseMs) },
+        });
+      } catch (error) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
       if (!result || result.matchedCount === 0) {
         leaseLost = true;
         throw new ClaimLostError();
@@ -175,19 +181,25 @@ function createScheduledEmailDispatcher(options = {}) {
     if (typeof heartbeat.unref === "function") heartbeat.unref();
 
     const updateRecipient = async (recipient, status, details, counts) => {
-      const result = await Model.updateOne(
-        lockFilter,
-        {
-          $set: {
-            "deliveryRecipients.$[recipient].status": status,
-            "deliveryRecipients.$[recipient].lastError": details.lastError || "",
-            "deliveryRecipients.$[recipient].sentAt": details.sentAt || null,
-            sentCount: counts.sentCount,
-            failedCount: counts.failedCount,
+      let result;
+      try {
+        result = await Model.updateOne(
+          lockFilter,
+          {
+            $set: {
+              "deliveryRecipients.$[recipient].status": status,
+              "deliveryRecipients.$[recipient].lastError": details.lastError || "",
+              "deliveryRecipients.$[recipient].sentAt": details.sentAt || null,
+              sentCount: counts.sentCount,
+              failedCount: counts.failedCount,
+            },
           },
-        },
-        { arrayFilters: [{ "recipient.email": recipient.email }] }
-      );
+          { arrayFilters: [{ "recipient.email": recipient.email }] }
+        );
+      } catch (error) {
+        leaseLost = true;
+        throw new ClaimLostError();
+      }
 
       if (!result || result.matchedCount === 0) {
         leaseLost = true;
@@ -198,8 +210,17 @@ function createScheduledEmailDispatcher(options = {}) {
       recipient.sentAt = details.sentAt || null;
     };
 
+    let recipients = [];
+    const readLatest = async () => {
+      try {
+        return await Model.findById(id);
+      } catch (error) {
+        return null;
+      }
+    };
+
     try {
-      let recipients = Array.from(email.deliveryRecipients || []).map((recipient) => ({
+      recipients = Array.from(email.deliveryRecipients || []).map((recipient) => ({
         email: String(recipient.email || "").trim().toLowerCase(),
         name: recipient.name || "",
         status: recipient.status || "pending",
@@ -230,7 +251,7 @@ function createScheduledEmailDispatcher(options = {}) {
           return {
             claimed: true,
             completed: true,
-            scheduledEmail: await Model.findById(id),
+            scheduledEmail: await readLatest(),
           };
         }
 
@@ -328,7 +349,7 @@ function createScheduledEmailDispatcher(options = {}) {
       return {
         claimed: true,
         completed: true,
-        scheduledEmail: await Model.findById(id),
+        scheduledEmail: await readLatest(),
       };
     } catch (error) {
       if (error instanceof ClaimLostError || leaseLost) {
@@ -336,13 +357,13 @@ function createScheduledEmailDispatcher(options = {}) {
           claimed: true,
           completed: false,
           lostLease: true,
-          scheduledEmail: await Model.findById(id),
+          scheduledEmail: await readLatest(),
         };
       }
 
       console.error("[Email Scheduler] Failed processing scheduled email " + id + ":", error);
       try {
-        const counts = countRecipientStates(email.deliveryRecipients || []);
+        const counts = countRecipientStates(recipients.length ? recipients : email.deliveryRecipients || []);
         await Model.updateOne(lockFilter, {
           $set: {
             status: "failed",
