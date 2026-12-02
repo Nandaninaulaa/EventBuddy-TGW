@@ -149,4 +149,86 @@ describe('Pull Request Policy Validator', () => {
     const conflictDraftRes = await validatePullRequestPolicy({ client: conflictDraftClient, prNumber: 10 });
     assert.equal(conflictDraftRes.ok, false);
   });
+
+  test('allows dependabot[bot] PR targeting main without contributor issue, assignment, or template sections', async () => {
+    const client = makePolicyClient({
+      pr: {
+        base: { ref: 'main' },
+        user: { login: 'dependabot[bot]', type: 'Bot' },
+        body: 'Bumps postcss from 8.5.16 to 8.5.34.',
+        labels: [{ name: 'dependencies' }, { name: 'frontend' }]
+      }
+    });
+
+    const res = await validatePullRequestPolicy({ client, prNumber: 21 });
+    assert.equal(res.ok, true);
+    assert.equal(res.isDependabot, true);
+    assert.equal(res.isWocs, false);
+    assert.equal(res.errors.length, 0);
+  });
+
+  test('rejects dependabot[bot] PR targeting a non-main branch', async () => {
+    const client = makePolicyClient({
+      pr: {
+        base: { ref: 'develop' },
+        user: { login: 'dependabot[bot]', type: 'Bot' },
+        body: 'Bumps postcss from 8.5.16 to 8.5.34.',
+        labels: [{ name: 'dependencies' }]
+      }
+    });
+
+    const res = await validatePullRequestPolicy({ client, prNumber: 22 });
+    assert.equal(res.ok, false);
+    assert.equal(res.isDependabot, true);
+    assert.ok(res.errors.some((e) => e.includes("must target 'main'")));
+  });
+
+  test('does not exempt arbitrary bot accounts or weaken human contributor enforcement', async () => {
+    // 1. Arbitrary bot still fails without linked issue & sections
+    const arbitraryBotClient = makePolicyClient({
+      pr: {
+        base: { ref: 'main' },
+        user: { login: 'other-bot[bot]', type: 'Bot' },
+        body: 'Automated bump without issue or template'
+      }
+    });
+    const botRes = await validatePullRequestPolicy({ client: arbitraryBotClient, prNumber: 23 });
+    assert.equal(botRes.ok, false);
+    assert.ok(botRes.errors.some((e) => e.includes('must reference a valid linked issue')));
+
+    // 2. Human PR without linked issue still fails
+    const noIssueClient = makePolicyClient({
+      pr: {
+        body: `## Description\nFix stuff\n\n## Summary of Changes\nChanged code\n\n## Testing & Verification\nRan tests`
+      }
+    });
+    const noIssueRes = await validatePullRequestPolicy({ client: noIssueClient, prNumber: 24 });
+    assert.equal(noIssueRes.ok, false);
+    assert.ok(noIssueRes.errors.some((e) => e.includes('must reference a valid linked issue')));
+
+    // 3. Human PR with unassigned linked issue still fails
+    const unassignedClient = makePolicyClient({
+      pr: { user: { login: 'unassigned-dev' } },
+      issues: {
+        42: { number: 42, state: 'open', assignees: [{ login: 'someone-else' }], labels: [] }
+      }
+    });
+    const unassignedRes = await validatePullRequestPolicy({ client: unassignedClient, prNumber: 25 });
+    assert.equal(unassignedRes.ok, false);
+    assert.ok(unassignedRes.errors.some((e) => e.includes('is not assigned to linked issue #42')));
+
+    // 4. Human PR with incomplete required template sections still fails
+    const incompleteSectionsClient = makePolicyClient({
+      pr: {
+        body: 'Fixes #42\n\n## Description\nValid description only.'
+      },
+      issues: {
+        42: { number: 42, state: 'open', assignees: [{ login: 'contributor-a' }], labels: [] }
+      }
+    });
+    const incompleteRes = await validatePullRequestPolicy({ client: incompleteSectionsClient, prNumber: 26 });
+    assert.equal(incompleteRes.ok, false);
+    assert.ok(incompleteRes.errors.some((e) => e.includes("Required PR template section 'Implementation / Changes Summary'")));
+    assert.ok(incompleteRes.errors.some((e) => e.includes("Required PR template section 'Testing & Verification'")));
+  });
 });

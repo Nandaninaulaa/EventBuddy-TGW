@@ -76,11 +76,26 @@ export async function validatePullRequestPolicy({ client, prNumber }) {
     : [];
   const prLevelLabels = WOCS_LEVEL_LABELS.filter((l) => prLabels.includes(l));
 
-  // Conflicting WOCS difficulty labels are always rejected, even on draft PRs
+  // Conflicting WOCS difficulty labels are always rejected, even on draft or automated PRs
   if (prLevelLabels.length > 1) {
     errors.push(
       `Conflicting WOCS level labels found on PR #${prNumber}: [${prLevelLabels.join(', ')}]. Exactly one of 'level 1', 'level 2', or 'level 3' is allowed.`
     );
+  }
+
+  // Narrowly scoped exemption strictly for GitHub Dependabot (`dependabot[bot]`)
+  // Still requires targeting `main`; exempts contributor issue, assignment, and template checks.
+  const isDependabot = pr.user?.login === 'dependabot[bot]';
+  if (isDependabot) {
+    const isWocs = prLabels.includes(WOCS_PROGRAM_LABEL) || prLevelLabels.length > 0;
+    return {
+      ok: errors.length === 0,
+      isDraft: Boolean(pr.draft),
+      isWocs,
+      isDependabot: true,
+      errors,
+      warnings
+    };
   }
 
   // 2. Linked issue lookup
