@@ -5,7 +5,6 @@ import { toast } from "react-hot-toast";
 import {
   Mail,
   Clock,
-  LoaderCircle,
   Send,
   X,
   Calendar,
@@ -34,7 +33,7 @@ const STATUS_CONFIG = {
   },
   sending: {
     color: "bg-sky-500/10 text-sky-400 border-sky-500/20",
-    icon: LoaderCircle,
+    icon: RefreshCw,
     label: "Sending",
   },
   sent: {
@@ -522,7 +521,7 @@ const EmailScheduler = () => {
                             )}
                             {(email.status === "sent" || email.status === "cancelled" || email.status === "sending") && (
                               <span className="text-[10px] text-slate-500 italic">
-                                No actions
+                                {email.status === "sending" ? "In progress" : "No actions"}
                               </span>
                             )}
                           </div>
