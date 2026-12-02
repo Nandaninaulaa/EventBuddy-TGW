@@ -586,22 +586,40 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Keep live worker-owned jobs untouched. Their lease heartbeat protects
-      // them from duplicate batch claims; expired or legacy jobs are recoverable
-      // through the queue scanner.
+      // Atomically reset only records that have not already been claimed by
+      // a worker. A second process may claim a submission after the event-wide
+      // read above, so mutating and saving that stale document would allow a
+      // duplicate worker claim.
       let enqueuedCount = 0;
-      let skippedActiveCount = 0;
+      let skippedClaimedCount = 0;
 
       for (const sub of submissions) {
-        if (screeningQueue.hasActiveLease(sub)) {
-          skippedActiveCount += 1;
+        const transition = applySubmissionStatusTransition(sub, "screening_pending");
+        const queuedSubmission = await Submission.findOneAndUpdate(
+          { _id: sub._id, status: { $ne: "screening" } },
+          {
+            $set: {
+              status: "screening_pending",
+              shortlistStatus: "pending",
+              screeningStatus: "queued",
+              screeningAttempts: 0,
+              screeningClaimedAt: null,
+              screeningLeaseToken: null,
+              screeningRetryAt: null,
+              screeningLastError: null,
+              screeningFailedAt: null,
+            },
+          },
+          { new: true }
+        );
+
+        if (!queuedSubmission) {
+          // Leave active or stale claims untouched; the lease scanner will
+          // recover expired claims without racing a currently-running worker.
+          skippedClaimedCount += 1;
           continue;
         }
 
-        const transition = applySubmissionStatusTransition(sub, "screening_pending");
-        if (typeof sub.save === "function") {
-          await sub.save();
-        }
         if (transition.lostShortlist) {
           try {
             const { revokeShortlistAccessForRecord } = require("../socket");
@@ -620,7 +638,7 @@ router.post(
         success: true,
         message: `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
         count: enqueuedCount,
-        skippedActiveCount,
+        skippedClaimedCount,
       });
     } catch (err) {
       next(err);
