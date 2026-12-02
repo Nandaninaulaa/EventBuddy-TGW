@@ -262,6 +262,7 @@ function createScheduledEmailDispatcher(options = {}) {
           counts
         );
 
+        let deliveryError = null;
         try {
           await sendMail({
             to: recipient.email,
@@ -269,15 +270,11 @@ function createScheduledEmailDispatcher(options = {}) {
             html: email.htmlContent,
             text: String(email.htmlContent || "").replace(/<[^>]*>/g, ""),
           });
-          counts.sentCount += 1;
-          await updateRecipient(
-            recipient,
-            "sent",
-            { lastError: "", sentAt: clock() },
-            counts
-          );
-        } catch (deliveryError) {
-          if (deliveryError instanceof ClaimLostError) throw deliveryError;
+        } catch (error) {
+          deliveryError = error;
+        }
+
+        if (deliveryError) {
           counts.failedCount += 1;
           const reason = String(deliveryError && deliveryError.message
             ? deliveryError.message
@@ -291,6 +288,14 @@ function createScheduledEmailDispatcher(options = {}) {
           console.error(
             "[Email Scheduler] Delivery failed for scheduled email " + id +
               " (recipient #" + (index + 1) + "): " + reason
+          );
+        } else {
+          counts.sentCount += 1;
+          await updateRecipient(
+            recipient,
+            "sent",
+            { lastError: "", sentAt: clock() },
+            counts
           );
         }
       }
