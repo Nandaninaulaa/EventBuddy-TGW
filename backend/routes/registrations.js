@@ -104,6 +104,18 @@ router.post(
         return next(new AppError("You are already registered (or have a pending registration) for this event.", 400));
       }
 
+      const activeTeamMembership = await Registration.findOne({
+        event: event._id,
+        "teamMembers.email": String(req.user.email || "").toLowerCase(),
+        status: { $in: ["pending", "registered", "waitlisted"] },
+      });
+      if (
+        activeTeamMembership &&
+        String(activeTeamMembership.participant) !== String(req.user.id)
+      ) {
+        return next(new AppError("You already have an active team invitation or registration for this event.", 400));
+      }
+
       const { registrationType, teamName, teamMembers } = req.body;
 
       // Validate Registration Formats
@@ -252,21 +264,42 @@ router.post(
           }
         ];
 
-        // Add other pending teammates
+        // Add other pending teammates and prevent duplicate active event memberships.
+        const invitedEmails = new Set([req.user.email.toLowerCase()]);
         for (const member of teamMembers) {
           if (!member.name || !member.email) {
             return next(new AppError("Invalid team member details. Name and Email are required.", 400));
           }
-          if (member.email.toLowerCase() === req.user.email.toLowerCase()) {
-            return next(new AppError("Do not add yourself to the team members list.", 400));
-          }
 
-          // Check if user already exists in DB
-          const dbUser = await User.findOne({ email: member.email.toLowerCase() });
+          const normalizedEmail = String(member.email).trim().toLowerCase();
+          if (invitedEmails.has(normalizedEmail)) {
+            return next(new AppError("Each team member must have a unique email address.", 400));
+          }
+          invitedEmails.add(normalizedEmail);
+
+          // Check if user already exists in DB.
+          const dbUser = await User.findOne({ email: normalizedEmail });
+          const activeMembership = await Registration.findOne({
+            event: event._id,
+            status: { $in: ["pending", "registered", "waitlisted"] },
+            $or: [
+              { "teamMembers.email": normalizedEmail },
+              ...(dbUser ? [{ participant: dbUser._id }] : []),
+            ],
+          });
+
+          if (activeMembership) {
+            return next(
+              new AppError(
+                "A team member already has an active registration or invitation for this event.",
+                400
+              )
+            );
+          }
 
           formattedMembers.push({
             name: member.name.trim(),
-            email: member.email.toLowerCase().trim(),
+            email: normalizedEmail,
             status: "pending",
             user: dbUser ? dbUser._id : null
           });
