@@ -615,13 +615,13 @@ router.delete(
           revokeRegistrationAccess,
         } = require("../socket");
         if (typeof revokeRegistrationAccessForRecord === "function") {
-          await revokeRegistrationAccessForRecord(registration);
+          await revokeRegistrationAccessForRecord(outcome.registration);
         } else if (typeof revokeRegistrationAccess === "function") {
-          revokeRegistrationAccess(registration.event, req.user.id);
-          if (Array.isArray(registration.teamMembers)) {
-            for (const m of registration.teamMembers) {
+          revokeRegistrationAccess(outcome.registration.event, req.user.id);
+          if (Array.isArray(outcome.registration.teamMembers)) {
+            for (const m of outcome.registration.teamMembers) {
               if (m.user) {
-                revokeRegistrationAccess(registration.event, m.user);
+                revokeRegistrationAccess(outcome.registration.event, m.user);
               }
             }
           }
@@ -633,6 +633,48 @@ router.delete(
       res.status(200).json({
         success: true,
         message: "Registration cancelled successfully.",
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/registrations/event/:eventId/waitlist
+// @desc    Get the FIFO waitlist for an event (Organizer only)
+router.get(
+  "/event/:eventId/waitlist",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(new AppError("Not authorized to view the waitlist for this event.", 403));
+      }
+
+      const waitlist = await Registration.find({
+        event: event._id,
+        status: "waitlisted",
+      })
+        .populate("participant", "name email phone avatar")
+        .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 });
+
+      res.status(200).json({
+        success: true,
+        count: waitlist.length,
+        waitlist: waitlist.map((registration, index) => ({
+          ...registration.toObject(),
+          queuePosition: index + 1,
+          seatsRequired: getRegistrationSeatCount(registration),
+        })),
       });
     } catch (err) {
       next(err);
@@ -695,13 +737,14 @@ router.get(
           { participant: req.user.id },
           { "teamMembers.email": req.user.email }
         ],
-        status: { $in: ["pending", "registered"] },
+        status: { $in: ["pending", "registered", "waitlisted"] },
       });
 
       res.status(200).json({
         success: true,
         isRegistered: !!registration && registration.status === "registered",
         isPending: !!registration && registration.status === "pending",
+        isWaitlisted: !!registration && registration.status === "waitlisted",
         registration: registration || null,
       });
     } catch (err) {
