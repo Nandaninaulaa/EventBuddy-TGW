@@ -115,6 +115,16 @@ test("rejects malformed and non-string email values", () => {
   }
 });
 
+test("accepts empty optional email fields used by the public form UI", () => {
+  const result = validateFormAnswers(
+    [{ label: "Backup email", type: "email", required: false }],
+    { "Backup email": "   " }
+  );
+
+  assert.equal(result.success, true);
+  assert.equal(result.data["Backup email"], "");
+});
+
 test("rejects dropdown and radio values outside configured options", () => {
   assert.equal(
     validateFormAnswers(fields, { ...validAnswers, Track: "Security" }).success,
