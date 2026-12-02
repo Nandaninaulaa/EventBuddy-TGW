@@ -6,6 +6,7 @@ import {
   parseMentorAllowlist
 } from '../scripts/issue-command.mjs';
 import { WHATSAPP_COMMUNITY_URL } from '../scripts/lib/constants.mjs';
+import { buildClaimConfirmationMarker } from '../scripts/lib/response-templates.mjs';
 
 function makeIssueCommandClient(overrides = {}) {
   const state = {
@@ -69,8 +70,15 @@ function makeIssueCommandClient(overrides = {}) {
     getPullRequest: async () => state.pr,
     listComments: async () => state.comments,
     createComment: async (num, body) => {
+      if (typeof overrides.onCreateComment === 'function') {
+        overrides.onCreateComment(num, body, state);
+      }
       state.calls.createdComments.push({ num, body });
-      state.comments.push({ id: state.comments.length + 1, body });
+      state.comments.push({
+        id: state.comments.length + 1,
+        body,
+        user: { login: 'github-actions[bot]', type: 'Bot' }
+      });
       return { id: state.comments.length };
     },
     addAssignees: async (num, assignees) => {
@@ -162,6 +170,8 @@ describe('Issue & PR Command Automation', () => {
     assert.deepEqual(client.state.issue.assignees, [{ login: 'contributor123' }]);
 
     const confirmation = client.state.calls.createdComments[0].body;
+    const expectedMarker = buildClaimConfirmationMarker('contributor123', 123);
+    assert.ok(confirmation.includes(expectedMarker));
     assert.ok(confirmation.includes('@contributor123'));
     assert.ok(confirmation.includes('#123'));
     assert.ok(confirmation.includes(WHATSAPP_COMMUNITY_URL));
@@ -169,7 +179,7 @@ describe('Issue & PR Command Automation', () => {
     assert.ok(!confirmation.includes('claim-request'));
     assert.ok(!/maintainer.*confirm|\/assign @/i.test(confirmation));
 
-    // Repeated /claim by the already-assigned caller handles idempotently without re-assigning
+    // Repeated /claim by the already-assigned caller handles idempotently without re-assigning or reposting WhatsApp confirmation
     const res2 = await handleIssueComment({
       client,
       event: {
@@ -182,6 +192,79 @@ describe('Issue & PR Command Automation', () => {
     assert.equal(res2.action, 'claim_already_assigned');
     assert.equal(client.state.calls.addedAssignees.length, 1);
     assert.ok(client.state.calls.createdComments[1].body.includes('already assigned'));
+    assert.ok(!client.state.calls.createdComments[1].body.includes(WHATSAPP_COMMUNITY_URL));
+    assert.ok(!client.state.calls.createdComments[1].body.includes(expectedMarker));
+  });
+
+  test('/claim recovers missing confirmation once when assignment succeeded earlier but confirmation comment failed', async () => {
+    let failFirstComment = true;
+    const expectedMarker = buildClaimConfirmationMarker('contributor123', 123);
+    const client = makeIssueCommandClient({
+      issue: { number: 123, state: 'open', locked: false, assignees: [] },
+      onCreateComment: () => {
+        if (failFirstComment) {
+          failFirstComment = false;
+          throw new Error('GitHub API POST /issues/123/comments failed with HTTP 502');
+        }
+      }
+    });
+
+    // 1. Assignment succeeds, but posting the confirmation comment fails
+    await assert.rejects(
+      () =>
+        handleIssueComment({
+          client,
+          event: {
+            action: 'created',
+            issue: { number: 123 },
+            comment: { user: { login: 'contributor123', type: 'User' }, body: '/claim' }
+          }
+        }),
+      /HTTP 502/
+    );
+    assert.deepEqual(client.state.issue.assignees, [{ login: 'contributor123' }]);
+    assert.equal(client.state.calls.addedAssignees.length, 1);
+    assert.equal(client.state.calls.createdComments.length, 0);
+
+    // Even a human-spoofed marker comment must NOT prevent recovery
+    client.state.comments.push({
+      id: 999,
+      body: expectedMarker,
+      user: { login: 'spoofer', type: 'User' }
+    });
+
+    // 2. Retry /claim -> detects verified existing assignment + missing trusted confirmation -> recovers once without re-assigning
+    const retryRes = await handleIssueComment({
+      client,
+      event: {
+        action: 'created',
+        issue: { number: 123 },
+        comment: { user: { login: 'contributor123', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(retryRes.handled, true);
+    assert.equal(retryRes.action, 'claim_confirmation_recovered');
+    assert.equal(retryRes.assignee, 'contributor123');
+    assert.equal(client.state.calls.addedAssignees.length, 1);
+    assert.equal(client.state.calls.removedAssignees.length, 0);
+    assert.equal(client.state.calls.createdComments.length, 1);
+    assert.ok(client.state.calls.createdComments[0].body.includes(expectedMarker));
+    assert.ok(client.state.calls.createdComments[0].body.includes(WHATSAPP_COMMUNITY_URL));
+
+    // 3. Subsequent /claim after recovery does not post another confirmation copy
+    const thirdRes = await handleIssueComment({
+      client,
+      event: {
+        action: 'created',
+        issue: { number: 123 },
+        comment: { user: { login: 'contributor123', type: 'User' }, body: '/claim' }
+      }
+    });
+    assert.equal(thirdRes.handled, false);
+    assert.equal(thirdRes.action, 'claim_already_assigned');
+    assert.equal(client.state.calls.addedAssignees.length, 1);
+    assert.equal(client.state.calls.createdComments.length, 2);
+    assert.ok(!client.state.calls.createdComments[1].body.includes(WHATSAPP_COMMUNITY_URL));
   });
 
   test('/claim rejects username arguments, closed/locked issues, existing assignees, API errors, and concurrent races safely', async () => {

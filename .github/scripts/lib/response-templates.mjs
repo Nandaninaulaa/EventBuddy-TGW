@@ -8,8 +8,13 @@ export function buildAssignmentIntentMarker(username) {
   return `${MARKERS.ASSIGNMENT_INTENT_PREFIX}${String(username || '').toLowerCase()} -->`;
 }
 
+export function buildClaimConfirmationMarker(username, issueNumber) {
+  return `${MARKERS.CLAIM_CONFIRMATION_PREFIX}${issueNumber}:${String(username || '').toLowerCase()} -->`;
+}
+
 export function claimSuccessComment(username, issueNumber) {
-  return `✅ **Issue successfully assigned**
+  return `${buildClaimConfirmationMarker(username, issueNumber)}
+✅ **Issue successfully assigned**
 
 @${username}, you have been successfully assigned to issue #${issueNumber}.
 

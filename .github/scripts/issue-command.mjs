@@ -16,7 +16,8 @@
 import {
   MAINTAINER_PERMISSION_LEVELS,
   WOCS_LEVEL_LABELS,
-  WOCS_PROGRAM_LABEL
+  WOCS_PROGRAM_LABEL,
+  isTrustedBotComment
 } from './lib/constants.mjs';
 import {
   extractAllLinkedIssueNumbers,
@@ -25,6 +26,7 @@ import {
 } from './lib/command-parser.mjs';
 import {
   buildAssignmentIntentMarker,
+  buildClaimConfirmationMarker,
   claimSuccessComment,
   helpCommandComment,
   statusCommandComment
@@ -336,19 +338,50 @@ export async function handleIssueComment({
       : [];
 
     if (assignees.length > 0) {
-      const alreadyCaller = assignees.some(
+      const matchedCaller = assignees.find(
         (login) => login.toLowerCase() === validatedClaimer.toLowerCase()
       );
+      if (!matchedCaller) {
+        await client.createComment(
+          issue.number,
+          `@${validatedClaimer} This issue is already assigned to ${assignees.map((a) => `@${a}`).join(', ')}. Existing assignments are preserved and not overwritten.`
+        );
+        return {
+          handled: false,
+          action: 'claim_conflict_existing_assignee',
+          reason: 'Issue already assigned'
+        };
+      }
+
+      const marker = buildClaimConfirmationMarker(matchedCaller, issue.number);
+      const existingComments = await client.listComments(issue.number);
+      const hasTrustedConfirmation = existingComments.some(
+        (c) =>
+          isTrustedBotComment(c) &&
+          typeof c.body === 'string' &&
+          c.body.includes(marker)
+      );
+
+      if (!hasTrustedConfirmation) {
+        await client.createComment(
+          issue.number,
+          claimSuccessComment(matchedCaller, issue.number)
+        );
+        return {
+          handled: true,
+          action: 'claim_confirmation_recovered',
+          assignee: matchedCaller
+        };
+      }
+
       await client.createComment(
         issue.number,
-        alreadyCaller
-          ? `@${validatedClaimer} You are already assigned to issue #${issue.number}.`
-          : `@${validatedClaimer} This issue is already assigned to ${assignees.map((a) => `@${a}`).join(', ')}. Existing assignments are preserved and not overwritten.`
+        `@${matchedCaller} You are already assigned to issue #${issue.number}.`
       );
       return {
         handled: false,
-        action: alreadyCaller ? 'claim_already_assigned' : 'claim_conflict_existing_assignee',
-        reason: 'Issue already assigned'
+        action: 'claim_already_assigned',
+        reason: 'Issue already assigned to caller'
       };
     }
 

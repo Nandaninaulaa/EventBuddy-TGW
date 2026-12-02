@@ -26,6 +26,7 @@ export const MARKERS = {
   PR_INTAKE: '<!-- eventbuddy:pr-intake:v1 -->',
   PR_CI_SUMMARY: '<!-- eventbuddy:pr-ci-summary:v1 -->',
   PR_WELCOME: '<!-- eventbuddy:pr-welcome:v1 -->',
+  CLAIM_CONFIRMATION_PREFIX: '<!-- eventbuddy:claim-confirmed:',
   ASSIGNMENT_INTENT_PREFIX: '<!-- eventbuddy:assignment-intent:'
 };
 
