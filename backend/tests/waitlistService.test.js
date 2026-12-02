@@ -138,3 +138,162 @@ describe("FIFO waitlist promotion planning", () => {
     );
   });
 });
+
+
+async function withModelStubs(eventState, waitlist, callback) {
+  const Event = require("../models/Event");
+  const Registration = require("../models/Registration");
+  const original = {
+    findById: Event.findById,
+    updateOne: Event.updateOne,
+    findOneAndUpdate: Event.findOneAndUpdate,
+    find: Registration.find,
+    findOneAndUpdate: Registration.findOneAndUpdate,
+  };
+
+  const event = {
+    _id: "event-1",
+    maxParticipants: eventState.maxParticipants,
+    registeredParticipantCount: eventState.registeredParticipantCount,
+    registrationRevision: 0,
+  };
+
+  Event.findById = () => ({
+    session: async () => event,
+  });
+
+  Event.updateOne = async (_filter, update) => {
+    event.registrationRevision += update.$inc?.registrationRevision || 0;
+    return { matchedCount: 1, modifiedCount: 1 };
+  };
+
+  Event.findOneAndUpdate = async (filter, update) => {
+    if (filter.registeredParticipantCount !== undefined) {
+      if (filter.registeredParticipantCount !== event.registeredParticipantCount) {
+        return null;
+      }
+      event.registeredParticipantCount = update.$set.registeredParticipantCount;
+      event.registrationRevision += update.$inc?.registrationRevision || 0;
+      return { ...event };
+    }
+
+    const seats = update.$inc.registeredParticipantCount;
+    const unlimited =
+      event.maxParticipants === null ||
+      event.maxParticipants === undefined ||
+      event.maxParticipants === 0;
+
+    if (!unlimited && event.registeredParticipantCount + seats > event.maxParticipants) {
+      return null;
+    }
+
+    event.registeredParticipantCount += seats;
+    return { ...event };
+  };
+
+  Registration.find = () => ({
+    sort(sortSpec) {
+      const dateValue = (value) => value ? new Date(value).getTime() : 0;
+      waitlist.sort((left, right) => {
+        const primary = dateValue(left.waitlistedAt) - dateValue(right.waitlistedAt);
+        if (primary !== 0) return primary;
+        const secondary = dateValue(left.registeredAt) - dateValue(right.registeredAt);
+        if (secondary !== 0) return secondary;
+        return String(left._id).localeCompare(String(right._id));
+      });
+      return this;
+    },
+    session: async () => waitlist,
+  });
+
+  Registration.findOneAndUpdate = async (filter, update) => {
+    const registration = waitlist.find(
+      (entry) =>
+        String(entry._id) === String(filter._id) &&
+        entry.status === filter.status
+    );
+    if (!registration) return null;
+    Object.assign(registration, update.$set);
+    return registration;
+  };
+
+  try {
+    return await callback(event, waitlist);
+  } finally {
+    Event.findById = original.findById;
+    Event.updateOne = original.updateOne;
+    Event.findOneAndUpdate = original.findOneAndUpdate;
+    Registration.find = original.find;
+    Registration.findOneAndUpdate = original.findOneAndUpdate;
+  }
+}
+
+test("promotion service skips an oversized team and promotes the next FIFO entries that fit", async () => {
+  const { promoteWaitlistedInSession } = require("../utils/waitlistService");
+  const queue = [
+    {
+      ...waitlistedRegistration("small-team", "team", 2),
+      waitlistedAt: new Date("2026-01-03T10:00:00Z"),
+    },
+    {
+      ...waitlistedRegistration("solo", "solo"),
+      waitlistedAt: new Date("2026-01-02T10:00:00Z"),
+    },
+    {
+      ...waitlistedRegistration("large-team", "team", 4),
+      waitlistedAt: new Date("2026-01-01T10:00:00Z"),
+    },
+  ];
+
+  await withModelStubs(
+    { maxParticipants: 10, registeredParticipantCount: 7 },
+    queue,
+    async (event, waiting) => {
+      const promoted = await promoteWaitlistedInSession("event-1", {});
+      assert.deepEqual(promoted.map((entry) => entry._id), ["solo", "small-team"]);
+      assert.equal(event.registeredParticipantCount, 10);
+      assert.equal(
+        waiting.find((entry) => entry._id === "large-team").status,
+        "waitlisted"
+      );
+    }
+  );
+});
+
+test("cancelling a team releases all seats and promotes FIFO waitlist entries", async () => {
+  const {
+    releaseSeatsInSession,
+    promoteWaitlistedInSession,
+    getRegistrationSeatCount,
+  } = require("../utils/waitlistService");
+
+  const cancelledTeam = waitlistedRegistration("cancelled-team", "team", 3);
+  const queue = [
+    {
+      ...waitlistedRegistration("team-four", "team", 4),
+      waitlistedAt: new Date("2026-01-01T10:00:00Z"),
+    },
+    {
+      ...waitlistedRegistration("solo-next", "solo"),
+      waitlistedAt: new Date("2026-01-02T10:00:00Z"),
+    },
+  ];
+
+  await withModelStubs(
+    { maxParticipants: 8, registeredParticipantCount: 6 },
+    queue,
+    async (event) => {
+      await releaseSeatsInSession(
+        "event-1",
+        getRegistrationSeatCount(cancelledTeam),
+        {}
+      );
+      assert.equal(event.registeredParticipantCount, 3);
+
+      const promoted = await promoteWaitlistedInSession("event-1", {});
+      assert.deepEqual(promoted.map((entry) => entry._id), ["team-four", "solo-next"]);
+      assert.equal(event.registeredParticipantCount, 8);
+      assert.ok(event.registeredParticipantCount <= event.maxParticipants);
+    }
+  );
+});
