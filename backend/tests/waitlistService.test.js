@@ -245,6 +245,24 @@ async function withModelStubs(eventState, waitlist, callback) {
   }
 }
 
+test("initializes legacy event seat counters from confirmed solo and team registrations", async () => {
+  const { ensureRegisteredSeatCount } = require("../utils/waitlistService");
+  const confirmed = [
+    { ...waitlistedRegistration("solo-registered", "solo"), status: "registered" },
+    { ...waitlistedRegistration("team-registered", "team", 3), status: "registered" },
+  ];
+
+  await withModelStubs(
+    { maxParticipants: 20, registeredParticipantCount: null },
+    confirmed,
+    async (event) => {
+      const initialized = await ensureRegisteredSeatCount("event-1", {});
+      assert.equal(initialized.registeredParticipantCount, 4);
+      assert.equal(event.registeredParticipantCount, 4);
+    }
+  );
+});
+
 test("promotion service skips an oversized team and promotes the next FIFO entries that fit", async () => {
   const { promoteWaitlistedInSession } = require("../utils/waitlistService");
   const queue = [
