@@ -170,10 +170,17 @@ describe('Workflow Trusted-Base Bootstrap Security Tests', () => {
       assert.match(raw, /contents:\s*read/);
       assert.match(raw, /pull-requests:\s*write/);
       assert.doesNotMatch(raw, /issues:\s*write/);
+      assert.doesNotMatch(raw, /workflow_run\.conclusion\s*==/);
       if (wfPath.endsWith('pull-request-summary.yml')) {
         assert.match(raw, /actions:\s*read/);
       } else {
         assert.doesNotMatch(raw, /actions:\s*read/);
+      }
+      if (wfPath.endsWith('pull-request-intake.yml')) {
+        assert.match(raw, /PR_REVIEWER_LOGIN:\s*\$\{\{\s*vars\.PR_REVIEWER\s*\}\}/);
+      }
+      if (wfPath.endsWith('pull-request-labeler.yml')) {
+        assert.match(raw, /issues:\s*read/);
       }
     }
   });
