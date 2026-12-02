@@ -341,35 +341,101 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
     const event = registration.event;
 
     if (action === "accept") {
-      member.status = "accepted";
-      
-      // Check if user has registered account and link it
-      const dbUser = await User.findOne({ email: email.toLowerCase() });
-      if (dbUser) {
-        member.user = dbUser._id;
+      const outcome = await runInEventTransaction(async (session) => {
+        const current = await Registration.findById(regId).session(session);
+        if (!current || current.status === "cancelled") {
+          return { error: "This team registration has been cancelled." };
+        }
+
+        const currentMember = current.teamMembers.find(
+          (entry) => entry.email.toLowerCase() === email.toLowerCase()
+        );
+        if (!currentMember || currentMember.status !== "pending") {
+          return { error: "You have already responded to this invitation." };
+        }
+
+        currentMember.status = "accepted";
+        const dbUser = await User.findOne({ email: email.toLowerCase() }).session(session);
+        if (dbUser) {
+          currentMember.user = dbUser._id;
+        }
+
+        const allAccepted = current.teamMembers.every(
+          (entry) => entry.status === "accepted"
+        );
+        let promoted = [];
+
+        if (allAccepted) {
+          const now = new Date();
+          const queuedAhead = await Registration.exists({
+            event: current.event,
+            status: "waitlisted",
+          }).session(session);
+
+          if (queuedAhead) {
+            // Preserve FIFO order: complete teams join behind existing waitlist entries.
+            current.status = "waitlisted";
+            current.waitlistedAt = now;
+            await current.save({ session });
+            promoted = await promoteWaitlistedInSession(current.event, session);
+          } else {
+            const reservation = await reserveSeatsInSession(
+              current.event,
+              getRegistrationSeatCount(current),
+              session
+            );
+            current.status = reservation ? "registered" : "waitlisted";
+            current.registeredAt = now;
+            current.waitlistedAt = reservation ? null : now;
+            await current.save({ session });
+          }
+        } else {
+          await current.save({ session });
+        }
+
+        const latest = await Registration.findById(current._id).session(session);
+        return {
+          registration: latest,
+          allAccepted,
+          promoted,
+        };
+      });
+
+      if (outcome.error) {
+        return res.redirect(
+          `${clientUrl}/invitation-response?status=error&message=${encodeURIComponent(outcome.error)}`
+        );
       }
 
-      // Check if all team members accepted
-      const allAccepted = registration.teamMembers.every((m) => m.status === "accepted");
-
-      if (allAccepted) {
-        registration.status = "registered";
-        await registration.save();
-
-        // Send registration confirmation email to all teammates
-        for (const m of registration.teamMembers) {
-          try {
-            await emailService.sendRegistrationConfirmationEmail(m.email, m.name, event.title, registration.teamName);
-          } catch (mailErr) {
-            console.error("Failed to send confirmation email:", mailErr);
+      const finalRegistration = outcome.registration;
+      if (outcome.allAccepted && finalRegistration.status === "registered") {
+        if (outcome.promoted.length > 0) {
+          await notifyPromotedRegistrations(outcome.promoted, event.title);
+        } else {
+          for (const teamMember of finalRegistration.teamMembers) {
+            try {
+              await emailService.sendRegistrationConfirmationEmail(
+                teamMember.email,
+                teamMember.name,
+                event.title,
+                finalRegistration.teamName
+              );
+            } catch (mailErr) {
+              console.error("Failed to send confirmation email:", mailErr);
+            }
           }
         }
-      } else {
-        await registration.save();
+      } else if (outcome.allAccepted && finalRegistration.status === "waitlisted") {
+        await notifyRegistrationStatus(finalRegistration, event.title);
       }
 
+      const responseStatus =
+        outcome.allAccepted && finalRegistration.status === "waitlisted"
+          ? "waitlisted"
+          : "accepted";
+
       return res.redirect(
-        `${clientUrl}/invitation-response?status=accepted&eventTitle=${encodeURIComponent(event.title)}`
+        `${clientUrl}/invitation-response?status=${responseStatus}&eventTitle=${encodeURIComponent(event.title)}`
       );
     }
 
