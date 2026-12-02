@@ -17,7 +17,7 @@ function getPostHandler(routePath) {
   );
 
   assert.ok(routeLayer, "expected auth route " + routePath + " to be registered");
-  const postLayer = routeLayer.route.stack.find((layer) => layer.method === "post");
+  const postLayer = routeLayer.route.stack[routeLayer.route.stack.length - 1];
   assert.ok(postLayer, "expected POST handler for " + routePath);
   return postLayer.handle;
 }
