@@ -324,17 +324,29 @@ export async function ensureMaintainerReviewRequested({
 
   try {
     if (typeof client.listPullRequestReviews === 'function') {
+      const currentHeadSha = pr.head?.sha || null;
       const existingReviews = await client.listPullRequestReviews(pr.number);
-      const alreadyReviewed = (Array.isArray(existingReviews) ? existingReviews : []).some(
+      const reviewerReviews = (Array.isArray(existingReviews) ? existingReviews : []).filter(
         (rev) => rev?.user?.login?.toLowerCase() === targetReviewer.toLowerCase()
       );
-      if (alreadyReviewed) {
+
+      let approvedCurrentHead = false;
+      for (const rev of reviewerReviews) {
+        const state = String(rev?.state || '').toUpperCase();
+        if (state === 'APPROVED' && currentHeadSha && rev?.commit_id === currentHeadSha) {
+          approvedCurrentHead = true;
+        } else if (state === 'CHANGES_REQUESTED') {
+          approvedCurrentHead = false;
+        }
+      }
+
+      if (approvedCurrentHead) {
         return {
           ok: true,
           failed: false,
           mutated: false,
           requested: false,
-          status: 'already_reviewed',
+          status: 'already_approved_current_head',
           reviewer: targetReviewer,
           finalRequestedReviewers: existingReviewers,
           warnings
@@ -508,10 +520,10 @@ export async function handlePullRequestIntake({
     };
   }
 
-  // Ensure fresh PR metadata (assignees, requested_reviewers, draft) when incomplete
+  // Ensure fresh PR metadata (assignees, requested_reviewers, draft, head.sha) when incomplete
   if (
     typeof client.getPullRequest === 'function' &&
-    (!Array.isArray(pr.assignees) || !Array.isArray(pr.requested_reviewers))
+    (!Array.isArray(pr.assignees) || !Array.isArray(pr.requested_reviewers) || !pr.head?.sha)
   ) {
     pr = await client.getPullRequest(pr.number);
   }

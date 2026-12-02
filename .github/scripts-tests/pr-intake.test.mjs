@@ -164,9 +164,13 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
     assert.equal(client.state.calls.addAssignees, 1);
     assert.equal(client.state.calls.requestReviewers, 1);
 
-    // Subsequent synchronize after maintainer already submitted review does not re-request
+    // Subsequent synchronize after maintainer approved current PR head SHA does not re-request
     client.state.pr.requested_reviewers = [{ login: 'secondary-reviewer' }];
-    client.state.reviews.push({ user: { login: 'kartik-maintainer' }, state: 'COMMENTED' });
+    client.state.reviews.push({
+      user: { login: 'kartik-maintainer' },
+      state: 'APPROVED',
+      commit_id: 'deadbeef1234'
+    });
     const third = await handlePullRequestIntake({
       client,
       event,
@@ -174,8 +178,167 @@ describe('Pull Request Intake, Author Assignment, and Review Routing Automation'
     });
     assert.equal(third.ok, true);
     assert.equal(third.handled, false);
-    assert.equal(third.reviewRequest.status, 'already_reviewed');
+    assert.equal(third.reviewRequest.status, 'already_approved_current_head');
+    assert.equal(third.reviewRequest.requested, false);
     assert.equal(client.state.calls.requestReviewers, 1);
+  });
+
+  test('re-requests maintainer review for stale approvals, dismissed reviews, or non-approval reviews without skipping current head', async () => {
+    // 1. APPROVED review on an older commit -> must request review again on new head SHA
+    const staleApprovedClient = makePrIntakeClient({
+      pr: {
+        number: 60,
+        user: { login: 'contributor-a', type: 'User' },
+        head: { sha: 'new-head-sha-2' },
+        assignees: [{ login: 'contributor-a' }]
+      },
+      comments: [
+        {
+          id: 1,
+          body: `${MARKERS.PR_INTAKE}\nWelcome`,
+          user: { login: 'github-actions[bot]', type: 'Bot' }
+        }
+      ],
+      reviews: [
+        {
+          user: { login: 'kartik-maintainer' },
+          state: 'APPROVED',
+          commit_id: 'old-head-sha-1'
+        }
+      ]
+    });
+    const staleRes = await handlePullRequestIntake({
+      client: staleApprovedClient,
+      event: {
+        workflow_run: {
+          id: 6001,
+          head_sha: 'new-head-sha-2',
+          pull_requests: [{ number: 60 }]
+        }
+      },
+      reviewerLogin: 'kartik-maintainer'
+    });
+    assert.equal(staleRes.ok, true);
+    assert.equal(staleRes.handled, true);
+    assert.equal(staleRes.reviewRequest.status, 'reviewer_requested');
+    assert.equal(staleRes.reviewRequest.requested, true);
+    assert.equal(staleApprovedClient.state.calls.requestReviewers, 1);
+
+    // 2. DISMISSED review (even on current head SHA) -> must request review again
+    const dismissedClient = makePrIntakeClient({
+      pr: {
+        number: 61,
+        user: { login: 'contributor-a', type: 'User' },
+        head: { sha: 'head-sha-dismissed' },
+        assignees: [{ login: 'contributor-a' }]
+      },
+      comments: [
+        {
+          id: 1,
+          body: `${MARKERS.PR_INTAKE}\nWelcome`,
+          user: { login: 'github-actions[bot]', type: 'Bot' }
+        }
+      ],
+      reviews: [
+        {
+          user: { login: 'kartik-maintainer' },
+          state: 'DISMISSED',
+          commit_id: 'head-sha-dismissed'
+        }
+      ]
+    });
+    const dismissedRes = await handlePullRequestIntake({
+      client: dismissedClient,
+      event: { action: 'reopened', pull_request: dismissedClient.state.pr },
+      reviewerLogin: 'kartik-maintainer'
+    });
+    assert.equal(dismissedRes.ok, true);
+    assert.equal(dismissedRes.reviewRequest.status, 'reviewer_requested');
+    assert.equal(dismissedRes.reviewRequest.requested, true);
+    assert.equal(dismissedClient.state.calls.requestReviewers, 1);
+
+    // 3. COMMENTED review without current-head approval -> must NOT treat comment as approval
+    const commentedClient = makePrIntakeClient({
+      pr: {
+        number: 62,
+        user: { login: 'contributor-a', type: 'User' },
+        head: { sha: 'head-sha-commented' },
+        assignees: [{ login: 'contributor-a' }]
+      },
+      comments: [
+        {
+          id: 1,
+          body: `${MARKERS.PR_INTAKE}\nWelcome`,
+          user: { login: 'github-actions[bot]', type: 'Bot' }
+        }
+      ],
+      reviews: [
+        {
+          user: { login: 'kartik-maintainer' },
+          state: 'COMMENTED',
+          commit_id: 'head-sha-commented'
+        }
+      ]
+    });
+    const commentedRes = await handlePullRequestIntake({
+      client: commentedClient,
+      event: {
+        workflow_run: {
+          id: 6002,
+          head_sha: 'head-sha-commented',
+          pull_requests: [{ number: 62 }]
+        }
+      },
+      reviewerLogin: 'kartik-maintainer'
+    });
+    assert.equal(commentedRes.ok, true);
+    assert.equal(commentedRes.reviewRequest.status, 'reviewer_requested');
+    assert.equal(commentedRes.reviewRequest.requested, true);
+    assert.equal(commentedClient.state.calls.requestReviewers, 1);
+
+    // 4. CHANGES_REQUESTED after an earlier APPROVED on current head -> must request review again
+    const changesClient = makePrIntakeClient({
+      pr: {
+        number: 63,
+        user: { login: 'contributor-a', type: 'User' },
+        head: { sha: 'head-sha-changes' },
+        assignees: [{ login: 'contributor-a' }]
+      },
+      comments: [
+        {
+          id: 1,
+          body: `${MARKERS.PR_INTAKE}\nWelcome`,
+          user: { login: 'github-actions[bot]', type: 'Bot' }
+        }
+      ],
+      reviews: [
+        {
+          user: { login: 'kartik-maintainer' },
+          state: 'APPROVED',
+          commit_id: 'head-sha-changes'
+        },
+        {
+          user: { login: 'kartik-maintainer' },
+          state: 'CHANGES_REQUESTED',
+          commit_id: 'head-sha-changes'
+        }
+      ]
+    });
+    const changesRes = await handlePullRequestIntake({
+      client: changesClient,
+      event: {
+        workflow_run: {
+          id: 6003,
+          head_sha: 'head-sha-changes',
+          pull_requests: [{ number: 63 }]
+        }
+      },
+      reviewerLogin: 'kartik-maintainer'
+    });
+    assert.equal(changesRes.ok, true);
+    assert.equal(changesRes.reviewRequest.status, 'reviewer_requested');
+    assert.equal(changesRes.reviewRequest.requested, true);
+    assert.equal(changesClient.state.calls.requestReviewers, 1);
   });
 
   test('defers maintainer review request on draft PR opening until ready_for_review while assigning PR author immediately', async () => {
