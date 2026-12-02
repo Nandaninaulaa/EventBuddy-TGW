@@ -279,6 +279,7 @@ router.post(
           registration.teamName = teamName.trim();
           registration.teamMembers = formattedMembers;
           registration.registeredAt = new Date();
+          registration.waitlistedAt = null;
           await registration.save();
         } else {
           registration = await Registration.create({
