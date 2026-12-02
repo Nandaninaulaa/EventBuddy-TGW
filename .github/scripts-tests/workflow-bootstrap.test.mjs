@@ -168,8 +168,13 @@ describe('Workflow Trusted-Base Bootstrap Security Tests', () => {
       assert.match(raw, /ref:\s*\$\{\{\s*github\.event\.repository\.default_branch\s*\}\}/);
       assert.ok(raw.includes(`if [ -f ${expectedScript} ]; then`));
       assert.match(raw, /contents:\s*read/);
-      assert.match(raw, /issues:\s*write/);
-      assert.match(raw, /pull-requests:\s*read/);
+      assert.match(raw, /pull-requests:\s*write/);
+      assert.doesNotMatch(raw, /issues:\s*write/);
+      if (wfPath.endsWith('pull-request-summary.yml')) {
+        assert.match(raw, /actions:\s*read/);
+      } else {
+        assert.doesNotMatch(raw, /actions:\s*read/);
+      }
     }
   });
 });

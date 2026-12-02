@@ -55,8 +55,16 @@ export function createGitHubClient(token, repository, fetchImpl = globalThis.fet
     if (!res.ok) {
       const apiMsg =
         data && typeof data === 'object' && data.message ? data.message : text;
+      const acceptedPerms = res.headers?.get?.('x-accepted-github-permissions');
+      const requestId = res.headers?.get?.('x-github-request-id');
+      const headerDetails = [
+        acceptedPerms ? `accepted-permissions: ${acceptedPerms}` : null,
+        requestId ? `request-id: ${requestId}` : null
+      ]
+        .filter(Boolean)
+        .join(', ');
       const err = new Error(
-        `GitHub API ${method} ${path} failed with HTTP ${res.status}: ${apiMsg}`
+        `GitHub API ${method} ${path} failed with HTTP ${res.status}: ${apiMsg}${headerDetails ? ` [${headerDetails}]` : ''}`
       );
       err.status = res.status;
       err.data = data;

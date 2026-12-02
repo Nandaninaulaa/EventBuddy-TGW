@@ -93,7 +93,7 @@ export async function handlePullRequestIntake({ client, event = {}, dispatchPrNu
   } catch (err) {
     if (isPermissionDeniedError(err)) {
       throw new Error(
-        `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'issues: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions).`
+        `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions). (${err.message})`
       );
     }
 

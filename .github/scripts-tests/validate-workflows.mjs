@@ -34,12 +34,52 @@ function validateWorkflows() {
       console.log('  ✔ Zero pull_request_target triggers');
     }
 
-    // 2. Require explicit permissions block
+    // 2. Require explicit least-privilege permissions block per workflow
     if (!/^\s*permissions:/m.test(content)) {
       console.error(`  ❌ Missing permissions block in ${file}.`);
       hasErrors = true;
     } else {
       console.log('  ✔ Explicit permissions block present');
+    }
+
+    const permMatch = content.match(/^permissions:[ \t]*\r?\n((?:[ \t]+[a-z-]+:[ \t]*(?:read|write)[ \t]*(?:\r?\n|$))+)/m);
+    const declaredPerms = {};
+    if (!permMatch) {
+      console.error(`  ❌ Could not parse top-level permissions block in ${file}.`);
+      hasErrors = true;
+    } else {
+      for (const pLine of permMatch[1].trim().split(/\r?\n/)) {
+        const kv = pLine.trim().match(/^([a-z-]+):\s*(read|write)$/);
+        if (kv) declaredPerms[kv[1]] = kv[2];
+      }
+    }
+
+    const expectedPermissionsByWorkflow = {
+      'ci.yml': { contents: 'read' },
+      'codeql.yml': { actions: 'read', contents: 'read', 'security-events': 'write' },
+      'issue-intake.yml': { contents: 'read', 'issues': 'write' },
+      'issue-commands.yml': { contents: 'read', 'issues': 'write', 'pull-requests': 'write' },
+      'pull-request-policy.yml': { contents: 'read', 'pull-requests': 'read', 'issues': 'read' },
+      'pull-request-label-check.yml': { contents: 'read', 'pull-requests': 'read', 'issues': 'read' },
+      'pull-request-intake.yml': { contents: 'read', 'pull-requests': 'write' },
+      'pull-request-labeler.yml': { contents: 'read', 'pull-requests': 'write' },
+      'pull-request-summary.yml': { contents: 'read', actions: 'read', 'pull-requests': 'write' }
+    };
+
+    const expectedPerms = expectedPermissionsByWorkflow[file];
+    if (expectedPerms) {
+      const actualKeys = Object.keys(declaredPerms).sort();
+      const expectedKeys = Object.keys(expectedPerms).sort();
+      const sameKeys = JSON.stringify(actualKeys) === JSON.stringify(expectedKeys);
+      const sameVals = sameKeys && expectedKeys.every((k) => declaredPerms[k] === expectedPerms[k]);
+      if (!sameVals) {
+        console.error(
+          `  ❌ Unexpected permissions in ${file}: got ${JSON.stringify(declaredPerms)}, expected ${JSON.stringify(expectedPerms)}.`
+        );
+        hasErrors = true;
+      } else {
+        console.log(`  ✔ Least-privilege permissions verified: ${JSON.stringify(declaredPerms)}`);
+      }
     }
 
     // 3. Enforce full 40-character commit SHA pinning on all external actions
