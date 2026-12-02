@@ -175,6 +175,15 @@ async function releaseSeatsInSession(eventId, seats, session) {
 
 async function promoteWaitlistedInSession(eventId, session) {
   const event = await ensureRegisteredSeatCount(eventId, session);
+
+  // Serialize waitlist insertion/removal with promotion, including cases where
+  // no queued group can fit in the currently available capacity.
+  await Event.updateOne(
+    { _id: eventId },
+    { $inc: { registrationRevision: 1 } },
+    { session }
+  );
+
   let occupiedSeats = event.registeredParticipantCount;
 
   const waiting = await Registration.find({
