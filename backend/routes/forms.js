@@ -198,7 +198,7 @@ router.post("/:formId/respond", async (req, res, next) => {
       return next(new AppError("This form is closed.", 400));
     }
 
-    const { answers } = req.body;
+    const answers = req.body?.answers;
     const validation = validateFormAnswers(form.fields, answers);
     if (!validation.success) {
       return next(new AppError(validation.message, 400));
