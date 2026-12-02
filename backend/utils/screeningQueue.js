@@ -20,6 +20,7 @@ const positiveInteger = (value, fallback) => {
 class ScreeningQueue {
   constructor(options = {}) {
     this.isProcessing = false;
+    this.autoDrain = options.autoDrain ?? true;
     this.leaseDurationMs = positiveInteger(
       options.leaseDurationMs ?? process.env.AI_SCREENING_LEASE_MS,
       DEFAULT_LEASE_DURATION_MS
@@ -440,7 +441,7 @@ class ScreeningQueue {
 
       // Drain the queue after a job. When no job is available, rely on the
       // periodic scanner instead of scheduling an endless setImmediate loop.
-      if (claimedJob) {
+      if (claimedJob && this.autoDrain) {
         setImmediate(() => this.processNext());
       }
     }
