@@ -18,8 +18,8 @@ const server = http.createServer(app);
 // Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
 app.set("trust proxy", 1);
 
-// Initialize Socket.io
-initSocket(server);
+// Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
+const socketServer = initSocket(server);
 
 // Initialize Passport
 app.use(passport.initialize());
@@ -138,13 +138,14 @@ const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb:/
 
 mongoose
   .connect(MONGO_URI)
-  .then(() => {
+  .then(async () => {
+    await socketServer.redisReady;
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {
       console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
     });
   })
   .catch((err) => {
-    console.error("MongoDB Atlas connection failure:", err);
+    console.error("Application startup failure:", err);
     process.exit(1);
   });
