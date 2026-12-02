@@ -264,3 +264,28 @@ test("duplicate recipient addresses are normalized and delivered once", async ()
   assert.equal(result.scheduledEmail.sentCount, 1);
   assert.equal(result.scheduledEmail.status, "sent");
 });
+
+
+test("failed recipient delivery is counted and error logs do not expose addresses", async () => {
+  const model = createInMemoryModel(scheduledEmail());
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [
+      { email: "private.person@example.com", name: "Private Person" },
+    ],
+    sendMail: async () => {
+      throw new Error("SMTP unavailable");
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+
+  assert.equal(result.scheduledEmail.status, "failed");
+  assert.equal(result.scheduledEmail.sentCount, 0);
+  assert.equal(result.scheduledEmail.failedCount, 1);
+  assert.match(result.scheduledEmail.errorLog, /Recipient #1: SMTP unavailable/);
+  assert.ok(!result.scheduledEmail.errorLog.includes("private.person@example.com"));
+});
