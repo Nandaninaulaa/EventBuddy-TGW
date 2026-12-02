@@ -206,6 +206,16 @@ test("rejects unexpected answer keys and non-object answers", () => {
   assert.equal(validateFormAnswers(fields, "not an object").success, false);
 });
 
+test("rejects field labels that collide with JavaScript object properties", () => {
+  const result = validateFormAnswers(
+    [{ label: "constructor", type: "text", required: false }],
+    {}
+  );
+
+  assert.equal(result.success, false);
+  assert.match(result.message, /reserved field label/i);
+});
+
 test("rejects malformed form definitions instead of accepting ambiguous labels", () => {
   assert.equal(
     validateFormAnswers(
