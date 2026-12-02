@@ -30,6 +30,13 @@ function buildAnswerSchema(fields) {
       };
     }
 
+    if (Object.prototype.hasOwnProperty.call(Object.prototype, label)) {
+      return {
+        success: false,
+        message: "This form contains a reserved field label and cannot accept responses.",
+      };
+    }
+
     if (labels.has(label)) {
       return {
         success: false,
