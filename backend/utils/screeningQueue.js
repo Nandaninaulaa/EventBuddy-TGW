@@ -248,7 +248,7 @@ class ScreeningQueue {
             {
               $or: [
                 { screeningAttempts: { $lt: this.maxAttempts } },
-                { screeningAttempts: null },
+                { screeningAttempts: { $exists: false } },
               ],
             },
           ],
