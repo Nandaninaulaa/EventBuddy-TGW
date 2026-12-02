@@ -678,11 +678,11 @@ const verifyCommunityChannelAccess = async (communityId, channelId, user) => {
 /**
  * Helper to clear a socket from community channel rooms and metadata for a Community.
  */
-const leaveSocketCommunityRooms = (socket, community) => {
+const leaveSocketCommunityRooms = async (socket, community) => {
   if (!socket || !community) return false;
   const commId = community._id.toString();
   let removed = socket.rooms.has(`community_${commId}`);
-  socket.leave(`community_${commId}`);
+  await socket.leave(`community_${commId}`);
 
   if (Array.isArray(community.channels)) {
     for (const ch of community.channels) {
@@ -690,7 +690,7 @@ const leaveSocketCommunityRooms = (socket, community) => {
       if (socket.rooms.has(rName) || socket.authorizedChannels?.has(rName)) {
         removed = true;
       }
-      socket.leave(rName);
+      await socket.leave(rName);
       socket.authorizedChannels?.delete(rName);
       socket.authorizedChannelMeta?.delete(rName);
     }
@@ -753,17 +753,17 @@ const revokeRegistrationAccess = async (eventId, userIdOrIds) => {
         (commId && socket.rooms.has(`community_${commId}`));
 
       // Leave privileged audience tiers
-      socket.leave(`event_${sEventId}_registered`);
-      socket.leave(`event_${sEventId}_shortlisted`);
+      await socket.leave(`event_${sEventId}_registered`);
+      await socket.leave(`event_${sEventId}_shortlisted`);
 
       // Only remove base/public event view rooms if event is private, draft, cancelled, or deleted
       if (!keepPublicView) {
-        socket.leave(`event_${sEventId}`);
-        socket.leave(`event_${sEventId}_public`);
+        await socket.leave(`event_${sEventId}`);
+        await socket.leave(`event_${sEventId}_public`);
         socket.subscribedEvents?.delete(sEventId);
       }
 
-      const removedComm = leaveSocketCommunityRooms(socket, community);
+      const removedComm = await leaveSocketCommunityRooms(socket, community);
 
       if (wasSubscribed || removedComm) {
         socket.emit("access_revoked", {
@@ -900,7 +900,7 @@ const revokeShortlistAccess = async (eventId, userIdOrIds) => {
         socket.rooms.has(`event_${sEventId}_shortlisted`) ||
         socket.subscribedEvents?.has(sEventId)
       ) {
-        socket.leave(`event_${sEventId}_shortlisted`);
+        await socket.leave(`event_${sEventId}_shortlisted`);
         socket.emit("access_revoked", {
           eventId: sEventId,
           reason: "shortlist_revoked",
@@ -1042,19 +1042,19 @@ const reconcileEventSockets = async (eventId) => {
 
       if (hasEventSub) {
         if (!event) {
-          socket.leave(`event_${sEventId}`);
-          socket.leave(`event_${sEventId}_public`);
-          socket.leave(`event_${sEventId}_registered`);
-          socket.leave(`event_${sEventId}_shortlisted`);
+          await socket.leave(`event_${sEventId}`);
+          await socket.leave(`event_${sEventId}_public`);
+          await socket.leave(`event_${sEventId}_registered`);
+          await socket.leave(`event_${sEventId}_shortlisted`);
           socket.subscribedEvents?.delete(sEventId);
           revoked = true;
         } else {
           const access = await verifyEventAccess(sEventId, getSocketUser(socket));
           if (!access.allowed) {
-            socket.leave(`event_${sEventId}`);
-            socket.leave(`event_${sEventId}_public`);
-            socket.leave(`event_${sEventId}_registered`);
-            socket.leave(`event_${sEventId}_shortlisted`);
+            await socket.leave(`event_${sEventId}`);
+            await socket.leave(`event_${sEventId}_public`);
+            await socket.leave(`event_${sEventId}_registered`);
+            await socket.leave(`event_${sEventId}_shortlisted`);
             socket.subscribedEvents?.delete(sEventId);
             revoked = true;
           } else {
@@ -1063,21 +1063,21 @@ const reconcileEventSockets = async (eventId) => {
               !allowedAudiences.includes("all") &&
               socket.rooms.has(`event_${sEventId}_public`)
             ) {
-              socket.leave(`event_${sEventId}_public`);
+              await socket.leave(`event_${sEventId}_public`);
               revoked = true;
             }
             if (
               !allowedAudiences.includes("registered") &&
               socket.rooms.has(`event_${sEventId}_registered`)
             ) {
-              socket.leave(`event_${sEventId}_registered`);
+              await socket.leave(`event_${sEventId}_registered`);
               revoked = true;
             }
             if (
               !allowedAudiences.includes("shortlisted") &&
               socket.rooms.has(`event_${sEventId}_shortlisted`)
             ) {
-              socket.leave(`event_${sEventId}_shortlisted`);
+              await socket.leave(`event_${sEventId}_shortlisted`);
               revoked = true;
             }
           }
@@ -1088,7 +1088,7 @@ const reconcileEventSockets = async (eventId) => {
         const firstCh =
           (community.channels && community.channels[0]?.id) || "general";
         if (!event) {
-          if (leaveSocketCommunityRooms(socket, community)) {
+          if (await leaveSocketCommunityRooms(socket, community)) {
             revoked = true;
             revokeReason = "community_access_revoked";
           }
