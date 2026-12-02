@@ -382,7 +382,7 @@ function createScheduledEmailDispatcher(options = {}) {
       return {
         claimed: true,
         completed: true,
-        scheduledEmail: await Model.findById(id),
+        scheduledEmail: await readLatest(),
       };
     } finally {
       clearInterval(heartbeat);
