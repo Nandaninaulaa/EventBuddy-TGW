@@ -9,6 +9,7 @@ const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
 const { sendMailHelper } = require("../utils/emailService");
+const { validateFormAnswers } = require("../utils/formResponseValidation");
 
 // Zod schema for generating a form
 const generateFormSchema = z.object({
@@ -198,20 +199,14 @@ router.post("/:formId/respond", async (req, res, next) => {
     }
 
     const { answers } = req.body;
-    if (!answers) {
-      return next(new AppError("Response answers are required.", 400));
-    }
-
-    // Basic validation of fields
-    for (const field of form.fields) {
-      if (field.required && (answers[field.label] === undefined || answers[field.label] === "")) {
-        return next(new AppError(`Field '${field.label}' is required.`, 400));
-      }
+    const validation = validateFormAnswers(form.fields, answers);
+    if (!validation.success) {
+      return next(new AppError(validation.message, 400));
     }
 
     const response = await FormResponse.create({
       form: form._id,
-      answers
+      answers: validation.data
     });
 
     if (form.event && form.event.organizer && form.event.organizer.email) {
