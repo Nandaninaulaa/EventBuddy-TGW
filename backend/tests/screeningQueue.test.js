@@ -189,6 +189,43 @@ describe("ScreeningQueue lease recovery", () => {
     assert.equal(aiCalls, 1);
   });
 
+  test("recovers screening records created before lease metadata existed", async () => {
+    const legacyJob = createSubmission({
+      status: "screening",
+      screeningStatus: "processing",
+    });
+    delete legacyJob.screeningClaimedAt;
+    delete legacyJob.screeningLeaseToken;
+    delete legacyJob.screeningAttempts;
+    delete legacyJob.screeningRetryAt;
+    records = [legacyJob];
+    aiCalls = 0;
+    aiService.evaluateSubmission = async () => {
+      aiCalls += 1;
+      return {
+        score: 84,
+        feedback: "Legacy job recovered",
+        domains: { technical: 84, design: 84, viability: 84 },
+        aiAnalysis: { summary: "Recovered legacy job" },
+      };
+    };
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      leaseDurationMs: 1000,
+      heartbeatIntervalMs: 250,
+      maxAttempts: 3,
+    });
+
+    await queue.processNext();
+
+    assert.equal(legacyJob.status, "screened");
+    assert.equal(legacyJob.screeningStatus, "completed");
+    assert.equal(legacyJob.screeningAttempts, 1);
+    assert.equal(aiCalls, 1);
+  });
+
   test("does not reclaim a live job while its heartbeat refreshes the lease", async () => {
     records = [
       createSubmission({
