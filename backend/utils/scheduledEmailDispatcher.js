@@ -368,7 +368,26 @@ function createScheduledEmailDispatcher(options = {}) {
     }
   }
 
-  return { dispatchScheduledEmail };
+  async function cancelScheduledEmail(id) {
+    const cancelledEmail = await Model.findOneAndUpdate(
+      { _id: id, status: "scheduled" },
+      { $set: { status: "cancelled" } },
+      { new: true }
+    );
+
+    if (cancelledEmail) {
+      return { cancelled: true, status: "cancelled", scheduledEmail: cancelledEmail };
+    }
+
+    const current = await Model.findById(id);
+    return {
+      cancelled: false,
+      status: current ? current.status : "not_found",
+      scheduledEmail: current,
+    };
+  }
+
+  return { dispatchScheduledEmail, cancelScheduledEmail };
 }
 
 const defaultDispatcher = createScheduledEmailDispatcher();
@@ -376,6 +395,7 @@ const defaultDispatcher = createScheduledEmailDispatcher();
 module.exports = {
   createScheduledEmailDispatcher,
   dispatchScheduledEmail: defaultDispatcher.dispatchScheduledEmail,
+  cancelScheduledEmail: defaultDispatcher.cancelScheduledEmail,
   resolveRecipients,
   normalizeRecipients,
   countRecipientStates,
