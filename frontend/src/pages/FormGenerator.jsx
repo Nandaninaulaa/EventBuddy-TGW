@@ -30,6 +30,7 @@ const FormGenerator = () => {
   // Selected Form Responses Table
   const [activeFormResponses, setActiveFormResponses] = useState(null);
   const [responsesLoading, setResponsesLoading] = useState(false);
+  const [exportingFormId, setExportingFormId] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
   const [expandedResponseId, setExpandedResponseId] = useState(null);
 
@@ -191,6 +192,30 @@ const FormGenerator = () => {
   const handleResponsePageChange = (page) => {
     if (!activeFormResponses || responsesLoading) return;
     loadFormResponses(activeFormResponses.formId, page);
+  };
+
+  const handleExportResponses = async (formId) => {
+    try {
+      setExportingFormId(formId);
+      const response = await api.get(`/forms/${formId}/export`, {
+        responseType: "blob"
+      });
+      const blob = new Blob([response.data], {
+        type: response.headers["content-type"] || "text/csv"
+      });
+      const downloadUrl = window.URL.createObjectURL(blob);
+      const downloadLink = document.createElement("a");
+      downloadLink.href = downloadUrl;
+      downloadLink.download = `form-responses-${formId}.csv`;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      downloadLink.remove();
+      window.URL.revokeObjectURL(downloadUrl);
+    } catch (err) {
+      toast.error("Failed to export form responses.");
+    } finally {
+      setExportingFormId(null);
+    }
   };
 
   const handleCopyLink = (formId) => {
@@ -584,14 +609,16 @@ const FormGenerator = () => {
                 </p>
               </div>
 
-              {activeFormResponses.list?.length > 0 && (
-                <a
-                  href={`/api/forms/${activeFormResponses.formId}/export`}
-                  className="px-3.5 py-1.5 bg-slate-900 border border-white/15 rounded-xl text-[10px] font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+              {activeFormResponses.pagination?.totalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleExportResponses(activeFormResponses.formId)}
+                  disabled={exportingFormId === activeFormResponses.formId}
+                  className="px-3.5 py-1.5 bg-slate-900 border border-white/15 rounded-xl text-[10px] font-bold uppercase tracking-wider hover:bg-slate-800 transition-colors flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <FileSpreadsheet className="h-4 w-4 text-emerald-400" />
-                  <span>Download Responses CSV</span>
-                </a>
+                  <span>{exportingFormId === activeFormResponses.formId ? "Preparing CSV..." : "Download Responses CSV"}</span>
+                </button>
               )}
             </div>
 
