@@ -1,10 +1,9 @@
-const fs = require("fs");
-const path = require("path");
 const axios = require("axios");
 const Submission = require("../models/Submission");
 const Track = require("../models/Track");
 const { extractText } = require("./textExtractor");
 const aiService = require("./aiService");
+const { readLocalUpload } = require("./localStoragePaths");
 
 class ScreeningQueue {
   constructor() {
@@ -53,17 +52,12 @@ class ScreeningQueue {
       const fileUrl = submission.fileUrl;
       let fileBuffer;
 
-      if (fileUrl.startsWith("http://") || fileUrl.startsWith("https://")) {
+      if (typeof fileUrl === "string" && /^https?:\/\//i.test(fileUrl)) {
         console.log(`[Screening Queue] Downloading remote deliverable from: ${fileUrl}`);
         const response = await axios.get(fileUrl, { responseType: "arraybuffer" });
         fileBuffer = Buffer.from(response.data);
       } else {
-        const relativePath = fileUrl.startsWith("/") ? fileUrl.substring(1) : fileUrl;
-        const fullPath = path.join(__dirname, "..", relativePath);
-        if (!fs.existsSync(fullPath)) {
-          throw new Error(`Submission deliverable file not found on local disk: ${fullPath}`);
-        }
-        fileBuffer = await fs.promises.readFile(fullPath);
+        fileBuffer = await readLocalUpload(fileUrl);
       }
       
       // Step 1: Extract text
