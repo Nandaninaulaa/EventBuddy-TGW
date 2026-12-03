@@ -1558,58 +1558,20 @@
           "google"
         ],
         "responses": {
-          "200": {
-            "description": "Returns the requested resource or confirms the operation.",
-            "content": {
-              "application/json": {
+          "302": {
+            "description": "Redirects the browser to the identity provider or configured frontend callback destination.",
+            "headers": {
+              "Location": {
+                "description": "Redirect target URL.",
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request or business-rule validation failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication is missing or invalid.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Authenticated user does not have permission.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Requested resource was not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
           },
           "500": {
-            "description": "Unexpected server error.",
+            "description": "OAuth provider configuration or callback processing error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1629,58 +1591,20 @@
           "google"
         ],
         "responses": {
-          "200": {
-            "description": "Returns the requested resource or confirms the operation.",
-            "content": {
-              "application/json": {
+          "302": {
+            "description": "Redirects the browser to the identity provider or configured frontend callback destination.",
+            "headers": {
+              "Location": {
+                "description": "Redirect target URL.",
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request or business-rule validation failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication is missing or invalid.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Authenticated user does not have permission.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Requested resource was not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
           },
           "500": {
-            "description": "Unexpected server error.",
+            "description": "OAuth provider configuration or callback processing error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1700,58 +1624,20 @@
           "facebook"
         ],
         "responses": {
-          "200": {
-            "description": "Returns the requested resource or confirms the operation.",
-            "content": {
-              "application/json": {
+          "302": {
+            "description": "Redirects the browser to the identity provider or configured frontend callback destination.",
+            "headers": {
+              "Location": {
+                "description": "Redirect target URL.",
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request or business-rule validation failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication is missing or invalid.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Authenticated user does not have permission.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Requested resource was not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
           },
           "500": {
-            "description": "Unexpected server error.",
+            "description": "OAuth provider configuration or callback processing error.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1771,58 +1657,20 @@
           "facebook"
         ],
         "responses": {
-          "200": {
-            "description": "Returns the requested resource or confirms the operation.",
-            "content": {
-              "application/json": {
+          "302": {
+            "description": "Redirects the browser to the identity provider or configured frontend callback destination.",
+            "headers": {
+              "Location": {
+                "description": "Redirect target URL.",
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Invalid request or business-rule validation failure.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Authentication is missing or invalid.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Authenticated user does not have permission.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Requested resource was not found.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "type": "string",
+                  "format": "uri"
                 }
               }
             }
           },
           "500": {
-            "description": "Unexpected server error.",
+            "description": "OAuth provider configuration or callback processing error.",
             "content": {
               "application/json": {
                 "schema": {
