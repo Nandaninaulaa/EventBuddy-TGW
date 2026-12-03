@@ -549,10 +549,16 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       }
 
       const finalRegistration = outcome.registration;
+      if (outcome.promoted.length > 0) {
+        await notifyPromotedRegistrations(outcome.promoted, event.title);
+      }
+
       if (outcome.allAccepted && finalRegistration.status === "registered") {
-        if (outcome.promoted.length > 0) {
-          await notifyPromotedRegistrations(outcome.promoted, event.title);
-        } else {
+        const currentTeamWasPromoted = outcome.promoted.some(
+          (entry) => entry._id.toString() === finalRegistration._id.toString()
+        );
+
+        if (!currentTeamWasPromoted) {
           for (const teamMember of finalRegistration.teamMembers) {
             try {
               await emailService.sendRegistrationConfirmationEmail(
