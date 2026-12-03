@@ -32,7 +32,7 @@ describe("Local file storage adapter", () => {
     const contents = Buffer.from("%PDF-1.7 local test deliverable");
 
     const fileUrl = await storage.upload(
-      { buffer: contents, originalname: "proposal.PDF" },
+      { buffer: contents, originalname: "../../proposal.PDF", mimetype: "application/pdf" },
       "submissions"
     );
 
@@ -54,7 +54,7 @@ describe("Local file storage adapter", () => {
       /non-empty file buffer/i
     );
 
-    const file = { buffer: Buffer.from("data"), originalname: "file.pdf" };
+    const file = { buffer: Buffer.from("data"), originalname: "file.pdf", mimetype: "application/pdf" };
     for (const folder of [
       "../outside",
       "/tmp",
@@ -75,11 +75,11 @@ describe("Local file storage adapter", () => {
     const secondContents = Buffer.from("second file");
 
     const firstUrl = await storage.upload(
-      { buffer: firstContents, originalname: "first.pdf" },
+      { buffer: firstContents, originalname: "first.pdf", mimetype: "application/pdf" },
       "submissions"
     );
     const secondUrl = await storage.upload(
-      { buffer: secondContents, originalname: "second.pdf" },
+      { buffer: secondContents, originalname: "second.pdf", mimetype: "application/pdf" },
       "submissions"
     );
 
