@@ -117,7 +117,7 @@ const EventDetail = () => {
     const fetchWaitlist = async () => {
       try {
         setWaitlistLoading(true);
-        const response = await api.get(\`/registrations/event/\${id}/waitlist\`);
+        const response = await api.get(`/registrations/event/${id}/waitlist`);
         if (active && response.data?.success) {
           setWaitlist(response.data.waitlist || []);
         }
