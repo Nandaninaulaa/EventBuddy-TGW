@@ -585,7 +585,9 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       const responseStatus =
         outcome.allAccepted && finalRegistration.status === "waitlisted"
           ? "waitlisted"
-          : "accepted";
+          : outcome.allAccepted && finalRegistration.status === "registered"
+            ? "confirmed"
+            : "accepted";
 
       return res.redirect(
         `${clientUrl}/invitation-response?status=${responseStatus}&eventTitle=${encodeURIComponent(event.title)}`
