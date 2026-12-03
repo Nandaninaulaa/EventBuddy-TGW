@@ -107,7 +107,7 @@ async function ensureRegisteredSeatCount(eventId, session) {
 }
 
 async function reserveSeatsInSession(eventId, seats, session) {
-  const event = await ensureRegisteredSeatCount(eventId, session);
+  await ensureRegisteredSeatCount(eventId, session);
 
   // Even a full-capacity decision writes the Event document. This serializes
   // concurrent "join waitlist", cancellation and promotion decisions.
