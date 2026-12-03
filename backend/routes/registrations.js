@@ -247,7 +247,7 @@ router.post(
           return next(new AppError("This event does not permit Team registrations.", 400));
         }
 
-        if (!teamName || !teamName.trim()) {
+        if (typeof teamName !== "string" || !teamName.trim()) {
           return next(new AppError("Team name is required for team registration.", 400));
         }
 
@@ -280,7 +280,13 @@ router.post(
         // Add other pending teammates and prevent duplicate active event memberships.
         const invitedEmails = new Set([req.user.email.toLowerCase()]);
         for (const member of teamMembers) {
-          if (!member.name || !member.email) {
+          if (
+            !member ||
+            typeof member.name !== "string" ||
+            !member.name.trim() ||
+            typeof member.email !== "string" ||
+            !member.email.trim()
+          ) {
             return next(new AppError("Invalid team member details. Name and Email are required.", 400));
           }
 
