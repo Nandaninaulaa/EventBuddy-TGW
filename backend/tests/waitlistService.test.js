@@ -146,9 +146,9 @@ async function withModelStubs(eventState, waitlist, callback) {
   const original = {
     findById: Event.findById,
     updateOne: Event.updateOne,
-    findOneAndUpdate: Event.findOneAndUpdate,
+    eventFindOneAndUpdate: Event.findOneAndUpdate,
     find: Registration.find,
-    findOneAndUpdate: Registration.findOneAndUpdate,
+    registrationFindOneAndUpdate: Registration.findOneAndUpdate,
   };
 
   const event = {
@@ -239,9 +239,9 @@ async function withModelStubs(eventState, waitlist, callback) {
   } finally {
     Event.findById = original.findById;
     Event.updateOne = original.updateOne;
-    Event.findOneAndUpdate = original.findOneAndUpdate;
+    Event.findOneAndUpdate = original.eventFindOneAndUpdate;
     Registration.find = original.find;
-    Registration.findOneAndUpdate = original.findOneAndUpdate;
+    Registration.findOneAndUpdate = original.registrationFindOneAndUpdate;
   }
 }
 
