@@ -210,7 +210,7 @@ const FormGenerator = () => {
       document.body.appendChild(downloadLink);
       downloadLink.click();
       downloadLink.remove();
-      window.URL.revokeObjectURL(downloadUrl);
+      window.setTimeout(() => window.URL.revokeObjectURL(downloadUrl), 1000);
     } catch (err) {
       toast.error("Failed to export form responses.");
     } finally {
