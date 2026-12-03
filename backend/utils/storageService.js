@@ -110,11 +110,19 @@ function normalizeSubfolder(subfolder) {
   return segments;
 }
 
-function safeFileExtension(originalname) {
-  const extension = path.posix
-    .extname(String(originalname || "").replace(/\\/g, "/"))
-    .toLowerCase();
-  return /^\.[a-z0-9]{1,10}$/.test(extension) ? extension : "";
+// Only fixed extensions from an allowlist are ever appended to disk paths.
+// Never derive a filesystem path component from the client-supplied filename.
+const SAFE_UPLOAD_EXTENSIONS = Object.freeze({
+  "application/pdf": ".pdf",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+  "image/jpeg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+});
+
+function safeFileExtension(mimetype) {
+  return SAFE_UPLOAD_EXTENSIONS[mimetype] || "";
 }
 
 class LocalStorageService extends StorageInterface {
@@ -154,7 +162,7 @@ class LocalStorageService extends StorageInterface {
       throw new Error("Local upload destination is outside the uploads directory.");
     }
 
-    const filename = `${crypto.randomUUID()}${safeFileExtension(file.originalname)}`;
+    const filename = `${crypto.randomUUID()}${safeFileExtension(file.mimetype)}`;
     const destinationPath = path.join(realDirectory, filename);
 
     await fs.promises.writeFile(destinationPath, file.buffer, {
