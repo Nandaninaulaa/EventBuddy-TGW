@@ -4,15 +4,24 @@
  *
  * Retry policy:
  * - Safe read methods (GET, HEAD): bounded retries allowed on transient network errors,
- *   408 Request Timeout, 429 Too Many Requests, and 5xx responses.
+ *   408 Request Timeout, 429 Too Many Requests, 5xx responses, primary rate limits
+ *   (`X-RateLimit-Remaining: 0`), and identifiable secondary rate-limit 403 responses.
  * - Mutating methods (POST, PATCH, PUT, DELETE): NEVER retried automatically by default.
  *   Specific demonstrably idempotent writes (e.g., additive label application or exact
  *   comment-body replacement) must opt in explicitly via `{ idempotent: true }`.
- * - Permanent client/authorization errors (401, 403, 404, 422, etc.) are never retried.
+ * - Permanent client/authorization errors (ordinary 401/403/404/422) are never retried.
+ * - Server-requested Retry-After and X-RateLimit-Reset durations are respected in full
+ *   without truncating below the requested waiting period.
  */
 
 const TRANSIENT_STATUS_CODES = new Set([408, 429]);
 const SAFE_READ_METHODS = new Set(['GET', 'HEAD']);
+
+/**
+ * GitHub REST API documented minimum wait when a secondary rate limit triggers
+ * without supplying an explicit Retry-After header (60 seconds).
+ */
+export const DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS = 60_000;
 
 /**
  * Determines whether an HTTP status code is transient and eligible for bounded retry.
@@ -49,6 +58,119 @@ export function isAmbiguousOrTransientWriteError(err) {
     return isTransientHttpStatus(parsedStatus);
   }
   return true;
+}
+
+function getHeader(res, headerName) {
+  if (!res?.headers) return null;
+  if (typeof res.headers.get === 'function') {
+    return res.headers.get(headerName);
+  }
+  const targetLower = headerName.toLowerCase();
+  for (const [k, v] of Object.entries(res.headers)) {
+    if (k.toLowerCase() === targetLower) {
+      return Array.isArray(v) ? v[0] : v;
+    }
+  }
+  return null;
+}
+
+function parseRetryAfterMs(retryAfterHeader, nowMs) {
+  if (retryAfterHeader === null || retryAfterHeader === undefined) return null;
+  const trimmed = String(retryAfterHeader).trim();
+  if (!trimmed) return null;
+
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    return Math.max(0, Math.ceil(Number(trimmed) * 1000));
+  }
+
+  const targetDateMs = Date.parse(trimmed);
+  if (!Number.isNaN(targetDateMs)) {
+    return Math.max(0, targetDateMs - nowMs);
+  }
+  return null;
+}
+
+function parseRateLimitResetWaitMs(resetHeader, nowMs) {
+  if (resetHeader === null || resetHeader === undefined) return null;
+  const trimmed = String(resetHeader).trim();
+  if (!trimmed || !/^\d+(?:\.\d+)?$/.test(trimmed)) return null;
+  const resetEpochSec = Number(trimmed);
+  if (Number.isNaN(resetEpochSec)) return null;
+  return Math.max(0, Math.ceil(resetEpochSec * 1000 - nowMs));
+}
+
+async function readResponseTextSafe(res) {
+  if (!res) return '';
+  try {
+    if (typeof res.clone === 'function') {
+      return await res.clone().text();
+    }
+    if (typeof res.text === 'function') {
+      return await res.text();
+    }
+    if (typeof res.json === 'function') {
+      const obj = await res.json();
+      return JSON.stringify(obj);
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+async function classifyRateLimitOrTransient(res, retryOptions = {}) {
+  if (!res || res.ok) {
+    return { retryable: false, waitMs: 0 };
+  }
+
+  const nowMs = typeof retryOptions.nowFn === 'function' ? retryOptions.nowFn() : Date.now();
+  const status = res.status;
+  const retryAfterMs = parseRetryAfterMs(getHeader(res, 'retry-after'), nowMs);
+  const remainingHeader = getHeader(res, 'x-ratelimit-remaining');
+  const resetWaitMs = parseRateLimitResetWaitMs(getHeader(res, 'x-ratelimit-reset'), nowMs);
+  const isPrimaryExhausted =
+    remainingHeader !== null &&
+    String(remainingHeader).trim() === '0' &&
+    (status === 403 || status === 429);
+
+  if (status === 403) {
+    // 1. Secondary rate limit with explicit Retry-After
+    if (retryAfterMs !== null) {
+      return { retryable: true, waitMs: retryAfterMs };
+    }
+    // 2. Primary rate limit exhaustion with X-RateLimit-Remaining: 0
+    if (isPrimaryExhausted) {
+      return {
+        retryable: true,
+        waitMs: resetWaitMs !== null ? resetWaitMs : (retryOptions.secondaryRateLimitWaitMs ?? DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS)
+      };
+    }
+    // 3. Secondary rate limit signaled in GitHub error payload without Retry-After
+    const bodyText = await readResponseTextSafe(res);
+    if (/secondary rate limit|abuse detection/i.test(bodyText)) {
+      const waitMs = Math.max(
+        retryOptions.secondaryRateLimitWaitMs ?? DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS,
+        resetWaitMs ?? 0
+      );
+      return { retryable: true, waitMs };
+    }
+    // Ordinary permission-denied / authorization 403 -> never retry
+    return { retryable: false, waitMs: 0 };
+  }
+
+  if (!isTransientHttpStatus(status)) {
+    return { retryable: false, waitMs: 0 };
+  }
+
+  if (retryAfterMs !== null) {
+    return { retryable: true, waitMs: retryAfterMs };
+  }
+
+  if (isPrimaryExhausted && resetWaitMs !== null) {
+    return { retryable: true, waitMs: resetWaitMs };
+  }
+
+  return { retryable: true, waitMs: null };
 }
 
 function hasReusableRequestResources(url, fetchOptions = {}) {
@@ -88,29 +210,15 @@ function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function computeRetryDelayMs(res, attempt, baseDelayMs, maxDelayMs) {
+function computeExponentialFallbackMs(attempt, baseDelayMs, maxDelayMs) {
   if (baseDelayMs <= 0) {
     return 0;
   }
-
-  const retryAfterHeader = res?.headers?.get?.('retry-after');
-  if (retryAfterHeader) {
-    const seconds = Number(retryAfterHeader);
-    if (!Number.isNaN(seconds) && seconds >= 0) {
-      return Math.min(seconds * 1000, maxDelayMs);
-    }
-    const targetDateMs = Date.parse(retryAfterHeader);
-    if (!Number.isNaN(targetDateMs)) {
-      const deltaMs = Math.max(0, targetDateMs - Date.now());
-      return Math.min(deltaMs, maxDelayMs);
-    }
-  }
-
   return Math.min(baseDelayMs * (2 ** (attempt - 1)), maxDelayMs);
 }
 
 /**
- * Executes a fetch call with method-aware bounded retry/backoff.
+ * Executes a fetch call with method-aware bounded retry/backoff and full rate-limit wait respect.
  */
 export async function fetchWithRetry(fetchFn, url, fetchOptions = {}, retryOptions = {}) {
   const method = String(fetchOptions?.method || 'GET').toUpperCase();
@@ -127,10 +235,16 @@ export async function fetchWithRetry(fetchFn, url, fetchOptions = {}, retryOptio
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetchFn(url, cloneAttemptOptions(fetchOptions));
-      if (allowRetry && res && !res.ok && isTransientHttpStatus(res.status) && attempt < maxAttempts) {
-        const waitMs = computeRetryDelayMs(res, attempt, baseDelayMs, maxDelayMs);
-        await sleepFn(waitMs);
-        continue;
+      if (allowRetry && res && !res.ok && attempt < maxAttempts) {
+        const decision = await classifyRateLimitOrTransient(res, retryOptions);
+        if (decision.retryable) {
+          const waitMs =
+            decision.waitMs !== null
+              ? decision.waitMs
+              : computeExponentialFallbackMs(attempt, baseDelayMs, maxDelayMs);
+          await sleepFn(waitMs);
+          continue;
+        }
       }
       return res;
     } catch (err) {
@@ -142,7 +256,7 @@ export async function fetchWithRetry(fetchFn, url, fetchOptions = {}, retryOptio
         throw err;
       }
       if (attempt < maxAttempts) {
-        const waitMs = computeRetryDelayMs(null, attempt, baseDelayMs, maxDelayMs);
+        const waitMs = computeExponentialFallbackMs(attempt, baseDelayMs, maxDelayMs);
         await sleepFn(waitMs);
         continue;
       }

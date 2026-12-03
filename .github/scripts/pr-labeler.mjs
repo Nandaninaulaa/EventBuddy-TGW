@@ -81,8 +81,9 @@ function indexRepositoryLabels(repoLabels) {
 }
 
 /**
- * Resolves labels to inherit from the primary linked issue using the same primary
- * issue selection rule (`extractAllLinkedIssueNumbers(pr.body)[0]`) as pr-policy.mjs.
+ * Resolves labels to inherit strictly from a single unambiguous verified linked issue.
+ * If multiple closing issue references are present, skips linked-issue inheritance with an
+ * explicit ambiguity warning while allowing file-based category labeling to continue.
  */
 async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
   const warnings = [];
@@ -100,6 +101,19 @@ async function resolveLinkedIssueInheritance({ client, pr, existingLabels }) {
     return {
       linkedIssueNumber: null,
       linkedIssueStatus,
+      inheritedCandidates: [],
+      conflictingWocsLevels: [],
+      warnings
+    };
+  }
+
+  if (linkedIssueNumbers.length > 1) {
+    warnings.push(
+      `PR #${pr.number} links multiple issues (#${linkedIssueNumbers.join(', #')}); skipping automatic linked-issue label inheritance to avoid ambiguity.`
+    );
+    return {
+      linkedIssueNumber: null,
+      linkedIssueStatus: 'ambiguous_multiple',
       inheritedCandidates: [],
       conflictingWocsLevels: [],
       warnings

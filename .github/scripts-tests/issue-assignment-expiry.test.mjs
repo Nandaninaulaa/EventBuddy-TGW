@@ -445,4 +445,73 @@ describe('Automated WOCS Issue Assignment Expiry', () => {
     assert.equal(secondRes.expired, 0);
     assert.equal(incompleteClient.calls.createdComments.length, 1);
   });
+
+  test('qualifying PR created before 144-hour deadline remains protective even if subsequently closed or merged', async () => {
+    const assignedAt = new Date('2026-04-01T00:00:00.000Z');
+    const expiresAt = new Date(assignedAt.getTime() + ASSIGNMENT_PR_WINDOW_MS);
+    const closedTime = new Date(assignedAt.getTime() + 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    for (const closedPr of [
+      {
+        number: 501,
+        state: 'closed',
+        merged_at: null,
+        user: { login: 'contributor-a' },
+        body: 'Closes #107',
+        created_at: new Date(assignedAt.getTime() + 24 * 60 * 60 * 1000).toISOString(),
+        closed_at: closedTime,
+        base: { ref: 'main' }
+      },
+      {
+        number: 502,
+        state: 'closed',
+        merged_at: closedTime,
+        user: { login: 'contributor-a' },
+        body: 'Fixes #107',
+        created_at: new Date(assignedAt.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+        closed_at: closedTime,
+        base: { ref: 'main' }
+      }
+    ]) {
+      const client = makeExpiryMockClient({
+        openWocsIssues: [
+          {
+            number: 107,
+            state: 'open',
+            assignees: [{ login: 'contributor-a' }],
+            labels: [{ name: 'wocs' }, { name: 'level 1' }]
+          }
+        ],
+        pullRequests: [closedPr],
+        commentsByIssue: {
+          107: [
+            {
+              id: 1,
+              user: { login: TRUSTED_BOT_LOGIN, type: 'Bot' },
+              created_at: assignedAt.toISOString(),
+              body: formatAssignmentMetadata({ issueNumber: 107, assignee: 'contributor-a', assignedAt })
+            }
+          ]
+        },
+        eventsByIssue: {
+          107: [
+            {
+              event: 'assigned',
+              assignee: { login: 'contributor-a' },
+              actor: { login: TRUSTED_BOT_LOGIN, type: 'Bot' },
+              created_at: assignedAt.toISOString()
+            }
+          ]
+        }
+      });
+
+      const res = await scanAndExpireAssignments({
+        client,
+        options: { now: new Date(expiresAt.getTime() + 3_600_000) }
+      });
+      assert.equal(res.skippedProtectedByPr, 1, `PR #${closedPr.number} should protect assignment`);
+      assert.equal(res.expired, 0);
+      assert.equal(client.calls.removedAssignees.length, 0);
+    }
+  });
 });

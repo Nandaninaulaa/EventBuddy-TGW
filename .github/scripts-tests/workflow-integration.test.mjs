@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createGitHubClient } from '../scripts/lib/github-client.mjs';
 import {
+  DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS,
   createCommentWithMarkerReconciliation,
   fetchWithRetry
 } from '../scripts/lib/retry.mjs';
@@ -228,5 +229,173 @@ describe('Workflow Integration, Security & Retry Contract Tests', () => {
     });
     assert.equal(mismatched.verified, false);
     assert.match(mismatched.reason, /does not match/);
+  });
+
+  test('fetchWithRetry enforces full Retry-After (numeric and HTTP-date), handles primary & secondary rate-limit 403s, and never retries ordinary permission 403s or blind POSTs', async () => {
+    const fixedNow = Date.parse('2026-12-03T12:00:00.000Z');
+    const url = 'https://api.github.com/repos/TGW-Innovators/EventBuddy-TGW/issues/1';
+
+    // 1. 429 with numeric Retry-After > default maxDelayMs (must NOT truncate 30s down to 5s)
+    const numericWaits = [];
+    let numAttempt = 0;
+    const resNum = await fetchWithRetry(
+      async () => {
+        numAttempt += 1;
+        if (numAttempt === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'Retry-After': '30' }),
+            text: async () => '{"message":"rate limit"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => numericWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resNum.status, 200);
+    assert.deepEqual(numericWaits, [30_000]);
+
+    // 2. 429 with HTTP-date Retry-After > maxDelayMs (45s wait honored in full)
+    const dateWaits = [];
+    let dateAttempt = 0;
+    const targetDate = new Date(fixedNow + 45_000).toUTCString();
+    const resDate = await fetchWithRetry(
+      async () => {
+        dateAttempt += 1;
+        if (dateAttempt === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'Retry-After': targetDate }),
+            text: async () => '{"message":"rate limit"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => dateWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resDate.status, 200);
+    assert.deepEqual(dateWaits, [45_000]);
+
+    // 3. Secondary rate-limit HTTP 403 WITH Retry-After (respects exact 12s wait)
+    const secWithHeaderWaits = [];
+    let secHeaderAttempt = 0;
+    const resSecHeader = await fetchWithRetry(
+      async () => {
+        secHeaderAttempt += 1;
+        if (secHeaderAttempt === 1) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({ 'Retry-After': '12' }),
+            text: async () => '{"message":"You have exceeded a secondary rate limit."}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => secWithHeaderWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resSecHeader.status, 200);
+    assert.deepEqual(secWithHeaderWaits, [12_000]);
+
+    // 4. Secondary rate-limit HTTP 403 WITHOUT Retry-After (waits documented >= 60s minimum)
+    const secNoHeaderWaits = [];
+    let secNoHeaderAttempt = 0;
+    const resSecNoHeader = await fetchWithRetry(
+      async () => {
+        secNoHeaderAttempt += 1;
+        if (secNoHeaderAttempt === 1) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers(),
+            text: async () => '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes."}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => secNoHeaderWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resSecNoHeader.status, 200);
+    assert.equal(secNoHeaderWaits[0], DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS);
+    assert.ok(secNoHeaderWaits[0] >= 60_000);
+
+    // 5. Primary rate limit exhaustion via X-RateLimit-Remaining: 0 and X-RateLimit-Reset
+    const primaryWaits = [];
+    let primaryAttempt = 0;
+    const resetEpochSec = Math.floor(fixedNow / 1000) + 25;
+    const resPrimary = await fetchWithRetry(
+      async () => {
+        primaryAttempt += 1;
+        if (primaryAttempt === 1) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({
+              'X-RateLimit-Remaining': '0',
+              'X-RateLimit-Reset': String(resetEpochSec)
+            }),
+            text: async () => '{"message":"API rate limit exceeded"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => primaryWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resPrimary.status, 200);
+    assert.deepEqual(primaryWaits, [25_000]);
+
+    // 6. Ordinary permission-denied HTTP 403 (not a rate limit) -> zero retries, zero waits
+    const permWaits = [];
+    let permAttempts = 0;
+    const resPerm = await fetchWithRetry(
+      async () => {
+        permAttempts += 1;
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers(),
+          text: async () => '{"message":"Resource not accessible by integration"}'
+        };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => permWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resPerm.status, 403);
+    assert.equal(permAttempts, 1);
+    assert.deepEqual(permWaits, []);
+
+    // 7. Non-idempotent comment POST is never blindly retried even on rate limit 429
+    const postWaits = [];
+    let postAttempts = 0;
+    const resPost = await fetchWithRetry(
+      async () => {
+        postAttempts += 1;
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers({ 'Retry-After': '10' }),
+          text: async () => '{"message":"rate limit"}'
+        };
+      },
+      `${url}/comments`,
+      { method: 'POST', body: JSON.stringify({ body: 'hi' }) },
+      { sleepFn: async (ms) => postWaits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resPost.status, 429);
+    assert.equal(postAttempts, 1);
+    assert.deepEqual(postWaits, []);
   });
 });
