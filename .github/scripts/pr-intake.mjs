@@ -13,6 +13,7 @@ import { MARKERS, isTrustedBotComment } from './lib/constants.mjs';
 import { parseUsernameArg } from './lib/command-parser.mjs';
 import { createGitHubClient } from './lib/github-client.mjs';
 import { welcomePullRequestComment } from './lib/response-templates.mjs';
+import { createCommentWithMarkerReconciliation } from './lib/retry.mjs';
 import { resolvePullRequestFromWorkflowRun } from './lib/workflow-run-pr.mjs';
 
 const SUPPORTED_DIRECT_PR_ACTIONS = new Set([
@@ -76,7 +77,15 @@ export function normalizeReviewerLogin(rawReviewer) {
  */
 async function ensureWelcomeCommentPosted({ client, pr }) {
   try {
-    const existingComments = await client.listComments(pr.number);
+    const existingComments =
+      typeof client.listIssueComments === 'function'
+        ? await client.listIssueComments(pr.number)
+        : await client.listComments(pr.number);
+
+    if (!Array.isArray(existingComments)) {
+      throw new Error(`Malformed comments payload checking PR #${pr.number}`);
+    }
+
     const alreadyWelcomed = existingComments.some(
       (c) =>
         isTrustedBotComment(c) &&
@@ -102,13 +111,21 @@ async function ensureWelcomeCommentPosted({ client, pr }) {
     );
 
     try {
-      const created = await client.createComment(pr.number, body);
+      const writeResult = await createCommentWithMarkerReconciliation({
+        client,
+        issueNumber: pr.number,
+        body,
+        marker: MARKERS.PR_INTAKE,
+        isTrustedComment: isTrustedBotComment
+      });
+
       return {
         ok: true,
         failed: false,
         mutated: true,
+        ...(writeResult.reconciled ? { reconciled: true } : {}),
         status: 'pr_intake_welcome_posted',
-        commentId: created?.id || null
+        commentId: writeResult.comment?.id || null
       };
     } catch (err) {
       if (isPermissionDeniedError(err)) {
@@ -119,27 +136,6 @@ async function ensureWelcomeCommentPosted({ client, pr }) {
           status: 'failed',
           commentId: null,
           error: `GitHub rejected PR intake comment on PR #${pr.number} with HTTP 403. Ensure pull-request-intake.yml runs in trusted default-branch context with 'pull-requests: write' and repository Actions workflow permissions allow read/write tokens (Settings -> Actions -> General -> Workflow permissions). (${err.message})`
-        };
-      }
-
-      const afterComments = await client.listComments(pr.number).catch(() => null);
-      const landed = Array.isArray(afterComments)
-        ? afterComments.find(
-            (c) =>
-              isTrustedBotComment(c) &&
-              typeof c.body === 'string' &&
-              c.body.includes(MARKERS.PR_INTAKE)
-          )
-        : null;
-
-      if (landed) {
-        return {
-          ok: true,
-          failed: false,
-          mutated: true,
-          reconciled: true,
-          status: 'pr_intake_welcome_posted',
-          commentId: landed.id
         };
       }
 
