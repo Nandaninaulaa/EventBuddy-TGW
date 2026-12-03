@@ -345,7 +345,8 @@ describe("Registration lifecycle integration tests", () => {
     const registration = registrations[0];
 
     const response = await fetch(
-      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=accept`
+      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=accept`,
+      { redirect: "manual" }
     );
     const updated = registrations[0];
 
@@ -371,7 +372,8 @@ describe("Registration lifecycle integration tests", () => {
     const registration = registrations[0];
 
     const response = await fetch(
-      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=decline`
+      `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=decline`,
+      { redirect: "manual" }
     );
 
     assert.equal(response.status, 302);
