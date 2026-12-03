@@ -397,5 +397,124 @@ describe('Workflow Integration, Security & Retry Contract Tests', () => {
     assert.equal(resPost.status, 429);
     assert.equal(postAttempts, 1);
     assert.deepEqual(postWaits, []);
+
+    // 8. HTTP 429 without Retry-After and without exhausted-primary headers waits >= 60s
+    const unheaded429Waits = [];
+    let unheaded429Attempt = 0;
+    const res429Secondary = await fetchWithRetry(
+      async () => {
+        unheaded429Attempt += 1;
+        if (unheaded429Attempt === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({ 'X-RateLimit-Remaining': '4999' }),
+            text: async () => '{"message":"Too many requests"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => unheaded429Waits.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(res429Secondary.status, 200);
+    assert.deepEqual(unheaded429Waits, [DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS]);
+    assert.ok(unheaded429Waits[0] >= 60_000);
+
+    // 9. Repeated unheaded secondary rate limits (both 429 and 403) scale fallback exponentially while remaining bounded
+    const repeated429Waits = [];
+    let repeated429Attempts = 0;
+    const resRepeated429 = await fetchWithRetry(
+      async () => {
+        repeated429Attempts += 1;
+        return {
+          ok: false,
+          status: 429,
+          headers: new Headers(),
+          text: async () => '{"message":"You have exceeded a secondary rate limit."}'
+        };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => repeated429Waits.push(ms), nowFn: () => fixedNow, maxAttempts: 3 }
+    );
+    assert.equal(resRepeated429.status, 429);
+    assert.equal(repeated429Attempts, 3);
+    assert.deepEqual(repeated429Waits, [60_000, 120_000]);
+    assert.ok(repeated429Waits[1] > repeated429Waits[0]);
+
+    const repeated403Waits = [];
+    let repeated403Attempts = 0;
+    const resRepeated403 = await fetchWithRetry(
+      async () => {
+        repeated403Attempts += 1;
+        return {
+          ok: false,
+          status: 403,
+          headers: new Headers(),
+          text: async () => '{"message":"You have exceeded a secondary rate limit."}'
+        };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => repeated403Waits.push(ms), nowFn: () => fixedNow, maxAttempts: 3 }
+    );
+    assert.equal(resRepeated403.status, 403);
+    assert.equal(repeated403Attempts, 3);
+    assert.deepEqual(repeated403Waits, [60_000, 120_000]);
+
+    // 10. Combined Retry-After + primary X-RateLimit-Reset always selects a wait satisfying BOTH constraints (never the shorter)
+    const bothWaits1 = [];
+    let bothAttempt1 = 0;
+    const resBoth1 = await fetchWithRetry(
+      async () => {
+        bothAttempt1 += 1;
+        if (bothAttempt1 === 1) {
+          return {
+            ok: false,
+            status: 429,
+            headers: new Headers({
+              'Retry-After': '15',
+              'X-RateLimit-Remaining': '0',
+              'X-RateLimit-Reset': String(Math.floor(fixedNow / 1000) + 75)
+            }),
+            text: async () => '{"message":"rate limit"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => bothWaits1.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resBoth1.status, 200);
+    assert.deepEqual(bothWaits1, [75_000]);
+
+    const bothWaits2 = [];
+    let bothAttempt2 = 0;
+    const resBoth2 = await fetchWithRetry(
+      async () => {
+        bothAttempt2 += 1;
+        if (bothAttempt2 === 1) {
+          return {
+            ok: false,
+            status: 403,
+            headers: new Headers({
+              'Retry-After': '90',
+              'X-RateLimit-Remaining': '0',
+              'X-RateLimit-Reset': String(Math.floor(fixedNow / 1000) + 30)
+            }),
+            text: async () => '{"message":"API rate limit exceeded"}'
+          };
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' };
+      },
+      url,
+      { method: 'GET' },
+      { sleepFn: async (ms) => bothWaits2.push(ms), nowFn: () => fixedNow }
+    );
+    assert.equal(resBoth2.status, 200);
+    assert.deepEqual(bothWaits2, [90_000]);
   });
 });

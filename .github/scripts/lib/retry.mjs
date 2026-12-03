@@ -118,9 +118,9 @@ async function readResponseTextSafe(res) {
   return '';
 }
 
-async function classifyRateLimitOrTransient(res, retryOptions = {}) {
+async function classifyRateLimitOrTransient(res, retryOptions = {}, nextSecondaryAttempt = 1) {
   if (!res || res.ok) {
-    return { retryable: false, waitMs: 0 };
+    return { retryable: false, waitMs: 0, isUnheadedSecondary: false };
   }
 
   const nowMs = typeof retryOptions.nowFn === 'function' ? retryOptions.nowFn() : Date.now();
@@ -128,49 +128,65 @@ async function classifyRateLimitOrTransient(res, retryOptions = {}) {
   const retryAfterMs = parseRetryAfterMs(getHeader(res, 'retry-after'), nowMs);
   const remainingHeader = getHeader(res, 'x-ratelimit-remaining');
   const resetWaitMs = parseRateLimitResetWaitMs(getHeader(res, 'x-ratelimit-reset'), nowMs);
+  const isRateLimitStatus = status === 403 || status === 429;
   const isPrimaryExhausted =
+    isRateLimitStatus &&
     remainingHeader !== null &&
-    String(remainingHeader).trim() === '0' &&
-    (status === 403 || status === 429);
+    String(remainingHeader).trim() === '0';
+  const hasServerWait =
+    retryAfterMs !== null || (isPrimaryExhausted && resetWaitMs !== null);
+  const serverWaitMs = Math.max(
+    retryAfterMs ?? 0,
+    isPrimaryExhausted && resetWaitMs !== null ? resetWaitMs : 0
+  );
+  const baseSecondaryWaitMs =
+    retryOptions.secondaryRateLimitWaitMs ?? DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS;
+  const secondaryFallbackMs = baseSecondaryWaitMs * (2 ** (nextSecondaryAttempt - 1));
 
   if (status === 403) {
-    // 1. Secondary rate limit with explicit Retry-After
-    if (retryAfterMs !== null) {
-      return { retryable: true, waitMs: retryAfterMs };
+    // 1. Primary reset and/or Retry-After constraint present
+    if (hasServerWait) {
+      return { retryable: true, waitMs: serverWaitMs, isUnheadedSecondary: false };
     }
-    // 2. Primary rate limit exhaustion with X-RateLimit-Remaining: 0
+    // 2. Primary exhausted without reset header
     if (isPrimaryExhausted) {
-      return {
-        retryable: true,
-        waitMs: resetWaitMs !== null ? resetWaitMs : (retryOptions.secondaryRateLimitWaitMs ?? DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS)
-      };
+      return { retryable: true, waitMs: secondaryFallbackMs, isUnheadedSecondary: true };
     }
     // 3. Secondary rate limit signaled in GitHub error payload without Retry-After
     const bodyText = await readResponseTextSafe(res);
     if (/secondary rate limit|abuse detection/i.test(bodyText)) {
-      const waitMs = Math.max(
-        retryOptions.secondaryRateLimitWaitMs ?? DEFAULT_SECONDARY_RATE_LIMIT_WAIT_MS,
-        resetWaitMs ?? 0
-      );
-      return { retryable: true, waitMs };
+      return {
+        retryable: true,
+        waitMs: secondaryFallbackMs,
+        isUnheadedSecondary: true
+      };
     }
     // Ordinary permission-denied / authorization 403 -> never retry
-    return { retryable: false, waitMs: 0 };
+    return { retryable: false, waitMs: 0, isUnheadedSecondary: false };
+  }
+
+  if (status === 429) {
+    if (hasServerWait) {
+      return { retryable: true, waitMs: serverWaitMs, isUnheadedSecondary: false };
+    }
+    // HTTP 429 without Retry-After and without an exhausted-primary reset constraint
+    // represents a secondary rate limit requiring >= 60s exponential backoff.
+    return {
+      retryable: true,
+      waitMs: secondaryFallbackMs,
+      isUnheadedSecondary: true
+    };
   }
 
   if (!isTransientHttpStatus(status)) {
-    return { retryable: false, waitMs: 0 };
+    return { retryable: false, waitMs: 0, isUnheadedSecondary: false };
   }
 
   if (retryAfterMs !== null) {
-    return { retryable: true, waitMs: retryAfterMs };
+    return { retryable: true, waitMs: retryAfterMs, isUnheadedSecondary: false };
   }
 
-  if (isPrimaryExhausted && resetWaitMs !== null) {
-    return { retryable: true, waitMs: resetWaitMs };
-  }
-
-  return { retryable: true, waitMs: null };
+  return { retryable: true, waitMs: null, isUnheadedSecondary: false };
 }
 
 function hasReusableRequestResources(url, fetchOptions = {}) {
@@ -231,13 +247,21 @@ export async function fetchWithRetry(fetchFn, url, fetchOptions = {}, retryOptio
   const sleepFn = typeof retryOptions.sleepFn === 'function' ? retryOptions.sleepFn : delay;
 
   let lastError = null;
+  let secondaryAttemptCount = 0;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const res = await fetchFn(url, cloneAttemptOptions(fetchOptions));
       if (allowRetry && res && !res.ok && attempt < maxAttempts) {
-        const decision = await classifyRateLimitOrTransient(res, retryOptions);
+        const decision = await classifyRateLimitOrTransient(
+          res,
+          retryOptions,
+          secondaryAttemptCount + 1
+        );
         if (decision.retryable) {
+          if (decision.isUnheadedSecondary) {
+            secondaryAttemptCount += 1;
+          }
           const waitMs =
             decision.waitMs !== null
               ? decision.waitMs
