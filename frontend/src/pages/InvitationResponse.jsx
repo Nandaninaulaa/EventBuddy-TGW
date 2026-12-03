@@ -41,6 +41,21 @@ const InvitationResponse = () => {
           </div>
         )}
 
+        {status === "confirmed" && (
+          <div className="space-y-4">
+            <div className="h-16 w-16 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-full flex items-center justify-center mx-auto">
+              <CheckCircle className="h-8 w-8" />
+            </div>
+            <h2 className="text-2xl font-extrabold text-white">Team Registration Confirmed!</h2>
+            <p className="text-xs text-slate-400 leading-relaxed px-2">
+              All teammates have accepted and your team is confirmed for <strong className="text-slate-200">"{eventTitle}"</strong>.
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Your team can now access the event workspace. A confirmation email has been sent to the team.
+            </p>
+          </div>
+        )}
+
         {status === "waitlisted" && (
           <div className="space-y-4">
             <div className="h-16 w-16 bg-violet-500/10 border border-violet-500/20 text-violet-300 rounded-full flex items-center justify-center mx-auto">
