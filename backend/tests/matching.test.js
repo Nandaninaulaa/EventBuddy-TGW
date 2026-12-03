@@ -358,7 +358,7 @@ describe("Team matching integration tests", () => {
   });
 
   test("uses the mocked AI provider to rank compatible team requests", async () => {
-    const mine = createTeamRequest({
+    createTeamRequest({
       _id: "team-request-1",
       event: event._id,
       participant: "user-one",
