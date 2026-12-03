@@ -8,7 +8,6 @@
 
 import { extractAllLinkedIssueNumbers } from './lib/command-parser.mjs';
 import {
-  MARKERS,
   TRUSTED_BOT_LOGIN,
   formatExpiryOperationMetadata,
   hasAssignmentExpiredNotification,
