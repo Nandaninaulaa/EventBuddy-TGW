@@ -599,12 +599,40 @@ router.post(
 
       const screeningQueue = require("../utils/screeningQueue");
 
-      // Mark all as screening_pending (clearing stale shortlist state safely) and enqueue
+      // Atomically reset only records that have not already been claimed by
+      // a worker. A second process may claim a submission after the event-wide
+      // read above, so mutating and saving that stale document would allow a
+      // duplicate worker claim.
+      let enqueuedCount = 0;
+      let skippedClaimedCount = 0;
+
       for (const sub of submissions) {
         const transition = applySubmissionStatusTransition(sub, "screening_pending");
-        if (typeof sub.save === "function") {
-          await sub.save();
+        const queuedSubmission = await Submission.findOneAndUpdate(
+          { _id: sub._id, status: { $ne: "screening" } },
+          {
+            $set: {
+              status: "screening_pending",
+              shortlistStatus: "pending",
+              screeningStatus: "queued",
+              screeningAttempts: 0,
+              screeningClaimedAt: null,
+              screeningLeaseToken: null,
+              screeningRetryAt: null,
+              screeningLastError: null,
+              screeningFailedAt: null,
+            },
+          },
+          { new: true }
+        );
+
+        if (!queuedSubmission) {
+          // Leave active or stale claims untouched; the lease scanner will
+          // recover expired claims without racing a currently-running worker.
+          skippedClaimedCount += 1;
+          continue;
         }
+
         if (transition.lostShortlist) {
           try {
             const { revokeShortlistAccessForRecord } = require("../socket");
@@ -616,12 +644,14 @@ router.post(
           }
         }
         await screeningQueue.enqueue(sub._id);
+        enqueuedCount += 1;
       }
 
       res.status(200).json({
         success: true,
-        message: `Successfully enqueued ${submissions.length} submissions for AI screening.`,
-        count: submissions.length
+        message: `Successfully enqueued ${enqueuedCount} submissions for AI screening.`,
+        count: enqueuedCount,
+        skippedClaimedCount,
       });
     } catch (err) {
       next(err);
