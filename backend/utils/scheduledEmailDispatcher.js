@@ -289,7 +289,8 @@ function createScheduledEmailDispatcher(options = {}) {
             to: recipient.email,
             subject: email.subject,
             html: email.htmlContent,
-            text: String(email.htmlContent || "").replace(/<[^>]*>/g, ""),
+            // Send authored HTML only; avoid an unsafe regex-based HTML-to-text conversion.
+            // Nodemailer supports HTML-only messages without a separate text part.
           });
         } catch (error) {
           deliveryError = error;
@@ -297,9 +298,9 @@ function createScheduledEmailDispatcher(options = {}) {
 
         if (deliveryError) {
           counts.failedCount += 1;
-          const reason = String(deliveryError && deliveryError.message
-            ? deliveryError.message
-            : "Unknown delivery failure").slice(0, 1000);
+          const reason = String(
+            deliveryError.message || "Unknown delivery failure"
+          ).slice(0, 1000);
           await updateRecipient(
             recipient,
             "failed",
