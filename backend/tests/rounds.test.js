@@ -149,6 +149,17 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     };
     Submission.find = (filter) => {
       let rows = mockSubmissions.filter((s) => !filter.event || s.event === filter.event.toString());
+      if (filter.aiScore) {
+        rows = rows.filter(
+          (s) =>
+            typeof s.aiScore === "number" &&
+            Number.isFinite(s.aiScore) &&
+            s.aiScore >= filter.aiScore.$gte &&
+            s.aiScore <= filter.aiScore.$lte &&
+            s.aiProcessedAt != null &&
+            filter.status?.$in?.includes(s.status)
+        );
+      }
       if (filter.$or) {
         rows = rows.filter(
           (s) => s.shortlistStatus === "shortlisted" || s.status === "shortlisted" || s.status === "winner"
@@ -348,6 +359,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
         event: "evt-public",
         participant: "u-reg",
         aiScore: 72,
+        aiProcessedAt: new Date(),
         status: "shortlisted",
         shortlistStatus: "shortlisted",
       },
@@ -356,6 +368,7 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
         event: "evt-public",
         participant: "u-unreg",
         aiScore: 95,
+        aiProcessedAt: new Date(),
         status: "screened",
         shortlistStatus: "pending",
       },
@@ -400,6 +413,130 @@ describe("Rounds Authorization & Shortlist Recalculation Tests", () => {
     } finally {
       socketMod.revokeShortlistAccessForRecord = origRevoke;
     }
+  });
+
+  test("POST /api/submissions/event/:eventId/advance-top excludes pending, failed, missing, and invalid AI scores when topN exceeds eligible results", async () => {
+    mockSubmissions = [
+      {
+        _id: "sub-scored-95",
+        event: "evt-public",
+        participant: "u-reg",
+        aiScore: 95,
+        aiProcessedAt: new Date(),
+        status: "screened",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-scored-80",
+        event: "evt-public",
+        participant: "u-unreg",
+        aiScore: 80,
+        aiProcessedAt: new Date(),
+        status: "winner",
+        shortlistStatus: "shortlisted",
+      },
+      {
+        _id: "sub-scored-zero",
+        event: "evt-public",
+        participant: "u-judge",
+        aiScore: 0,
+        aiProcessedAt: new Date(),
+        status: "under_review",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-pending-missing-score",
+        event: "evt-public",
+        participant: "u-admin",
+        status: "screening_pending",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-pending-stale-score",
+        event: "evt-public",
+        participant: "u-org",
+        aiScore: 99,
+        aiProcessedAt: new Date(),
+        status: "screening_pending",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-failed-screening",
+        event: "evt-public",
+        participant: "u-other-org",
+        aiScore: 100,
+        aiProcessedAt: new Date(),
+        status: "submitted",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-no-processing-marker",
+        event: "evt-public",
+        participant: "u-reg",
+        aiScore: 90,
+        aiProcessedAt: null,
+        status: "screened",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-score-over-range",
+        event: "evt-public",
+        participant: "u-unreg",
+        aiScore: 101,
+        aiProcessedAt: new Date(),
+        status: "screened",
+        shortlistStatus: "pending",
+      },
+      {
+        _id: "sub-score-under-range",
+        event: "evt-public",
+        participant: "u-judge",
+        aiScore: -1,
+        aiProcessedAt: new Date(),
+        status: "screened",
+        shortlistStatus: "pending",
+      },
+    ];
+
+    const res = await fetch(
+      `${baseUrl}/api/submissions/event/evt-public/advance-top`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${signToken("u-org")}`,
+        },
+        body: JSON.stringify({ topN: 5 }),
+      }
+    );
+
+    assert.equal(res.status, 200);
+    const payload = await res.json();
+    assert.equal(payload.count, 3);
+    assert.deepEqual(
+      payload.shortlisted.map((submission) => submission._id),
+      ["sub-scored-95", "sub-scored-80", "sub-scored-zero"]
+    );
+
+    const byId = new Map(mockSubmissions.map((submission) => [submission._id, submission]));
+    for (const id of ["sub-scored-95", "sub-scored-80", "sub-scored-zero"]) {
+      assert.equal(byId.get(id).status, "shortlisted");
+      assert.equal(byId.get(id).shortlistStatus, "shortlisted");
+    }
+    for (const id of [
+      "sub-pending-missing-score",
+      "sub-pending-stale-score",
+      "sub-failed-screening",
+      "sub-no-processing-marker",
+      "sub-score-over-range",
+      "sub-score-under-range",
+    ]) {
+      assert.notEqual(byId.get(id).status, "shortlisted");
+      assert.notEqual(byId.get(id).shortlistStatus, "shortlisted");
+    }
+    assert.equal(byId.get("sub-pending-missing-score").status, "screening_pending");
+    assert.equal(byId.get("sub-pending-stale-score").status, "screening_pending");
+    assert.equal(byId.get("sub-failed-screening").status, "submitted");
   });
 
   test("POST /api/submissions/event/:eventId/batch-screen clears shortlist state before re-screening", async () => {
