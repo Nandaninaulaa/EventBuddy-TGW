@@ -125,6 +125,7 @@ describe("Form & FormResponse Model Validation", () => {
 
 describe("Form Public & Response Routes (Offline Mocked)", () => {
   let originals;
+  let sentMail;
 
   beforeEach(() => {
     originals = {
@@ -136,6 +137,10 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
       eventFindById: Event.findById,
       sendMailHelper: emailService.sendMailHelper,
       aiCreate: openRouterClient.chat.completions.create,
+    };
+    sentMail = [];
+    emailService.sendMailHelper = async (message) => {
+      sentMail.push(message);
     };
   });
 
@@ -284,8 +289,6 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
       createdPayload = payload;
       return { _id: "resp123", ...payload };
     };
-    emailService.sendMailHelper = async () => ({ messageId: "mock-id" });
-
     const res = await invokeRouter("POST", "/507f1f77bcf86cd799439011/respond", {
       answers: { "Full Name": "Ada Lovelace", Tracks: ["AI", "Web3"] },
     });
@@ -297,5 +300,10 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
       "Full Name": "Ada Lovelace",
       Tracks: ["AI", "Web3"],
     });
+    assert.deepEqual(sentMail, [{
+      to: "org@example.com",
+      subject: "New Form Response: WSOC 2026",
+      text: "Someone submitted a new response to your form: Feedback Form.",
+    }]);
   });
 });
