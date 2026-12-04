@@ -218,7 +218,30 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
 
     const res = await invokeRouter("POST", "/507f1f77bcf86cd799439011/respond", {});
     assert.equal(res.status, 400);
-    assert.match(res.data.message, /answers are required/i);
+    assert.match(res.data.message, /valid key-value object/i);
+  });
+
+  test("POST /api/forms/:formId/respond rejects malformed non-object or array answers and never persists", async () => {
+    let createCalled = false;
+    Form.findById = () => ({
+      populate: async () => ({
+        _id: "507f1f77bcf86cd799439011",
+        isPublished: true,
+        fields: [{ label: "Name", type: "text", required: false }],
+      }),
+    });
+    FormResponse.create = async () => {
+      createCalled = true;
+      return {};
+    };
+
+    for (const badAnswers of [[], "string-payload", 123, null]) {
+      const res = await invokeRouter("POST", "/507f1f77bcf86cd799439011/respond", {
+        answers: badAnswers,
+      });
+      assert.equal(res.status, 400);
+      assert.equal(createCalled, false);
+    }
   });
 
   test("POST /api/forms/:formId/respond enforces required fields", async () => {

@@ -198,8 +198,8 @@ router.post("/:formId/respond", async (req, res, next) => {
     }
 
     const { answers } = req.body;
-    if (!answers) {
-      return next(new AppError("Response answers are required.", 400));
+    if (!answers || typeof answers !== "object" || Array.isArray(answers)) {
+      return next(new AppError("Response answers must be a valid key-value object.", 400));
     }
 
     // Basic validation of fields
