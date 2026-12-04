@@ -44,6 +44,7 @@ describe("Registration lifecycle integration tests", () => {
   const users = {
     "user-lead": {
       _id: "user-lead",
+      id: "user-lead",
       name: "Team Lead",
       email: "lead@example.test",
       role: "participant",
@@ -51,6 +52,7 @@ describe("Registration lifecycle integration tests", () => {
     },
     "user-member": {
       _id: "user-member",
+      id: "user-member",
       name: "Team Member",
       email: "member@example.test",
       role: "participant",
@@ -58,6 +60,7 @@ describe("Registration lifecycle integration tests", () => {
     },
     "user-organizer": {
       _id: "user-organizer",
+      id: "user-organizer",
       name: "Event Organizer",
       email: "organizer@example.test",
       role: "organizer",
