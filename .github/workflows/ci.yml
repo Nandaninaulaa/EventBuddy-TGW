@@ -48,12 +48,22 @@ jobs:
       - name: Syntax check backend scripts
         run: node --check server.js
 
-      - name: Run backend unit test suite
+      - name: Start MongoDB replica set for registration tests
+        run: |
+          docker run --detach --name registration-mongo --publish 127.0.0.1:27017:27017 \
+            mongo:8.0@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4 \
+            --replSet rs0 --bind_ip_all
+          timeout 60 bash -c 'until docker exec registration-mongo mongosh --quiet --eval "db.adminCommand({ping: 1})"; do sleep 1; done'
+          docker exec registration-mongo mongosh --quiet --eval 'rs.initiate()'
+          timeout 60 bash -c 'until docker exec registration-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; do sleep 1; done'
+
+      - name: Run backend unit and integration tests
         run: npm test
         env:
           NODE_ENV: test
           JWT_SECRET: ci-test-secret-key-minimum-32-chars-long
           PORT: 5001
+          TEST_MONGO_URI: mongodb://127.0.0.1:27017/?replicaSet=rs0&directConnection=true
 
   frontend-build-and-test:
     name: Frontend Build & Tests (Node ${{ matrix.node-version }})

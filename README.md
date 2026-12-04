@@ -193,7 +193,7 @@ Ensure your local development environment meets these minimum requirements:
 
 - **Node.js**: `v22.x` or `v24.x` (Active LTS release lines recommended)
 - **npm**: `v10.x` or later
-- **MongoDB**: Local MongoDB instance (`mongodb://127.0.0.1:27017`) or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster
+- **MongoDB**: A local replica set or a [MongoDB Atlas](https://www.mongodb.com/atlas) cluster. Event registration requires transaction support. To initialize a local replica set, start `mongod --replSet rs0`, run `mongosh --eval 'rs.initiate()'`, and connect to `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0`.
 - **Git**: Latest version
 
 ---
@@ -312,7 +312,7 @@ node --test .github/scripts-tests/*.test.mjs
 
 ## 13. Troubleshooting
 
-- **MongoDB Connection Failure**: Ensure MongoDB is running locally (`mongod` or Docker `docker run -d -p 27017:27017 mongo`) or verify your MongoDB Atlas IP whitelist and credentials.
+- **MongoDB Connection Failure**: Ensure your local replica set has a primary and `MONGO_URI` names the replica set, or verify your MongoDB Atlas IP allowlist and credentials.
 - **Port In Use (5000 / 5173)**: Change `PORT=5001` in `backend/.env` or adjust `VITE_BACKEND_URL` in `frontend/.env`.
 - **CORS Errors**: Verify that `CLIENT_URL` in `backend/.env` matches the URL of your frontend (typically `http://localhost:5173`).
 - **File Upload Errors**: Verify that test uploads use supported file types (PDF, PPTX for submissions; JPEG, PNG, GIF, WebP for banners) and do not exceed size limits (10 MB for documents, 5 MB for banners).

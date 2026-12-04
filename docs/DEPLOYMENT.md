@@ -80,7 +80,7 @@ OAuth provider callback URLs must match the deployed backend URL and the callbac
 
 ## 3. Prepare MongoDB
 
-1. Provision a production MongoDB database and a dedicated application database user with only the permissions the application needs.
+1. Provision a MongoDB replica set or sharded cluster and a dedicated application database user with only the permissions the application needs. Event registrations and invitation responses require MongoDB transactions. For local development, a single-node replica set is sufficient.
 2. Set `MONGO_URI` to the provider's connection string. URL-encode special characters in credentials.
 3. Allow network access only from the backend's egress addresses where the database provider supports IP allowlisting. Do not expose the database publicly to all IP addresses as a convenience.
 4. Require encrypted database connections, use the provider's TLS-enabled connection string, and keep credentials in the hosting provider's secret store.
@@ -88,6 +88,8 @@ OAuth provider callback URLs must match the deployed backend URL and the callbac
 6. Enable automated backups and define a restore procedure. Test restoration before production launch.
 
 The application connects to MongoDB before opening its HTTP listener. A database outage at startup therefore prevents the backend from becoming available; configure the platform to restart failed processes and alert on repeated restarts.
+
+Upgrade every instance that serves registration requests before relying on cross-instance capacity enforcement. During the upgrade, route registration traffic only to instances that use MongoDB transactions.
 
 ## 4. Deploy the backend
 
