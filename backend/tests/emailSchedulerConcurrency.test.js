@@ -349,3 +349,27 @@ test("cancellation cannot change an email after a dispatcher has claimed it", as
   const result = await dispatchPromise;
   assert.equal(result.scheduledEmail.status, "sent");
 });
+
+
+test("dispatcher sends the authored HTML without unsafe regex text conversion", async () => {
+  const model = createInMemoryModel(scheduledEmail({
+    htmlContent: "<p>Hello <strong>there</strong></p>",
+  }));
+  let payload;
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => [recipients[0]],
+    sendMail: async (message) => {
+      payload = message;
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "manual",
+  });
+
+  assert.equal(result.scheduledEmail.status, "sent");
+  assert.equal(payload.html, "<p>Hello <strong>there</strong></p>");
+  assert.equal(Object.hasOwn(payload, "text"), false);
+});
