@@ -276,10 +276,23 @@ router.post(
         return next(new AppError("Not authorized to manage submissions for this event.", 403));
       }
 
-      // Fetch top N submissions sorted by AI Score (if count > 0)
+      // Only rank submissions whose AI screening completed successfully.
+      // A numeric score alone is insufficient: re-screening may leave an old score
+      // on a submission that is currently pending, processing, or failed.
       const topSubmissions =
         count > 0
-          ? await Submission.find({ event: eventId })
+          ? await Submission.find({
+              event: eventId,
+              status: {
+                $in: ["screened", "under_review", "shortlisted", "winner"],
+              },
+              aiProcessedAt: { $ne: null },
+              aiScore: {
+                $type: "number",
+                $gte: 0,
+                $lte: 100,
+              },
+            })
               .populate("participant", "name email")
               .sort({ aiScore: -1, createdAt: 1 })
               .limit(count)
@@ -337,7 +350,7 @@ router.post(
               eventTitle: event.title,
               isShortlisted: true,
               rank: idx + 1,
-              score: sub.aiScore || 85,
+              score: sub.aiScore ?? 85,
               nextSteps: "Please check your event dashboard for round 2 instructions and submission deadlines.",
             });
 
