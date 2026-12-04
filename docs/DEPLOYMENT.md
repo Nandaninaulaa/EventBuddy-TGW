@@ -91,6 +91,8 @@ The application connects to MongoDB before opening its HTTP listener. A database
 
 Upgrade every instance that serves registration requests before relying on cross-instance capacity enforcement. During the upgrade, route registration traffic only to instances that use MongoDB transactions.
 
+For local registration development, start MongoDB with `mongod --replSet rs0`, initialize it with `mongosh --eval 'rs.initiate()'`, and set `MONGO_URI` to `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0`. To run the registration integration suite, set `TEST_MONGO_URI` to a test replica set and run `node --test tests/registrations.test.js` from `backend/`. The suite creates and drops its own database.
+
 ## 4. Deploy the backend
 
 1. Deploy the repository's `backend/` directory as a Node.js service.

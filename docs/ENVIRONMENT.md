@@ -20,7 +20,7 @@ This document provides a comprehensive reference for all environment variables u
 |---|---|---|---|---|---|
 | `NODE_ENV` | Sets execution environment mode | Optional | `development` | Server, Error Handler, Rate Limiter | Values: `development`, `production`, `test`. In production, strict rate limiting and sanitized errors are enforced. |
 | `PORT` | HTTP port on which Express listens | Optional | `5000` | `server.js` | Must be an integer between 1024 and 65535. |
-| `MONGO_URI` | MongoDB connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` | `server.js`, Mongoose | Use a replica set or sharded cluster for registration transactions. |
+| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy` | `server.js`, Mongoose | Primary URI. Connects to local MongoDB daemon or MongoDB Atlas cluster. |
 | `MONGODB_URI` | Legacy alias for MongoDB connection | Optional | (Fallback to `MONGO_URI`) | `server.js` | Supported for backwards compatibility with existing deployment environments. |
 | `CLIENT_URL` | Frontend origin URL for CORS & redirects | Optional | `http://localhost:5173` | CORS, Socket.IO, Auth, Emails | Used for CORS origin validation, email verification links, and OAuth post-login redirects. |
 | `FRONTEND_URL` | Legacy alias for `CLIENT_URL` | Optional | (Fallback to `CLIENT_URL`) | Email templates, Auth redirects | Supported for backwards compatibility. |
@@ -68,7 +68,7 @@ This document provides a comprehensive reference for all environment variables u
    cd backend
    cp .env.example .env
    ```
-   For local development, initialize the `rs0` replica set as described in the [README](../README.md#8-prerequisites). To run the registration integration tests, set `TEST_MONGO_URI` to a test replica set and run `node --test tests/registrations.test.js` from `backend/`. The suite creates and drops its own database. To test email flows, fill in `SMTP_USER` and `SMTP_PASS` (or provide `EMAIL_API_KEY`).
+   For local testing, the defaults work with a local MongoDB instance (`mongodb://127.0.0.1:27017/EventBuddy`). To test email flows, fill in `SMTP_USER` and `SMTP_PASS` (or provide `EMAIL_API_KEY`).
 
 2. **Frontend**:
    ```bash
