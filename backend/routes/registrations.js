@@ -7,7 +7,10 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const emailService = require("../utils/emailService");
 
-// Per-event mutex to serialize capacity checks and prevent concurrent overbooking
+// Per-event mutex to serialize capacity checks and prevent concurrent overbooking.
+// Operational note: This in-memory Map coordinates requests within a single Node.js
+// process. Multi-replica deployments require a distributed lock (e.g. Redis) or
+// MongoDB multi-document transactions for cross-instance protection.
 const eventCapacityLocks = new Map();
 
 async function withEventCapacityLock(eventId, fn) {
@@ -32,7 +35,7 @@ async function withEventCapacityLock(eventId, fn) {
 /**
  * Count total participant seats occupied or reserved for an event.
  * Both "registered" and "pending" (team invitations) reserve seats; "cancelled" does not.
- * Solo = 1 seat; Team = 1 (leader) + teamMembers.length seats.
+ * Solo = 1 seat; Team = teamMembers.length seats (persisted teamMembers already includes the leader).
  */
 async function getOccupiedParticipantCount(eventId) {
   const activeRegistrations = await Registration.find(
@@ -40,8 +43,8 @@ async function getOccupiedParticipantCount(eventId) {
     "registrationType teamMembers"
   );
   return activeRegistrations.reduce((total, reg) => {
-    if (reg.registrationType === "team" && Array.isArray(reg.teamMembers)) {
-      return total + 1 + reg.teamMembers.length;
+    if (reg.registrationType === "team" && Array.isArray(reg.teamMembers) && reg.teamMembers.length > 0) {
+      return total + reg.teamMembers.length;
     }
     return total + 1;
   }, 0);

@@ -28,13 +28,30 @@ describe("Event Participant Capacity & Team Registration Tests (#32)", () => {
     emailService.sendRegistrationConfirmationEmail = originals.sendConfirm;
   });
 
-  test("getOccupiedParticipantCount counts solo (1) + team (1 + teamMembers.length) for registered & pending", async () => {
+  test("getOccupiedParticipantCount counts solo (1) + team (teamMembers.length, leader included) for registered & pending", async () => {
     Registration.find = async (query) => {
       assert.deepEqual(query.status, { $in: ["registered", "pending"] });
       return [
-        { registrationType: "solo", teamMembers: [] },
-        { registrationType: "team", teamMembers: [{ email: "a@x.com" }, { email: "b@x.com" }] },
-        { registrationType: "team", teamMembers: [{ email: "c@x.com" }] },
+        { participant: "u1", registrationType: "solo", status: "registered", teamMembers: [] },
+        {
+          participant: "u2",
+          registrationType: "team",
+          status: "registered",
+          teamMembers: [
+            { user: "u2", email: "leader1@x.com", status: "accepted" },
+            { user: "u3", email: "a@x.com", status: "accepted" },
+            { user: "u4", email: "b@x.com", status: "accepted" },
+          ],
+        },
+        {
+          participant: "u5",
+          registrationType: "team",
+          status: "pending",
+          teamMembers: [
+            { user: "u5", email: "leader2@x.com", status: "accepted" },
+            { email: "c@x.com", status: "pending" },
+          ],
+        },
       ];
     };
 
