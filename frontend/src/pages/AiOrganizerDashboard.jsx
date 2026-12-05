@@ -226,7 +226,7 @@ const AiOrganizerDashboard = () => {
   const shortlistedCount = submissions.filter(s => s.shortlistStatus === "shortlisted").length;
   
   const screenedWithScores = submissions.filter(
-    (submission) => isScreeningComplete(submission) && submission.aiScore !== null
+    (submission) => isScreeningComplete(submission) && Number.isFinite(submission.aiScore)
   );
   const avgOverallScore = screenedWithScores.length > 0 
     ? (screenedWithScores.reduce((acc, curr) => acc + curr.aiScore, 0) / screenedWithScores.length).toFixed(1)
