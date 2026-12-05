@@ -254,7 +254,13 @@ const csvValue = (value) => {
   return String(value);
 };
 
-const csvCell = (value) => `"${csvValue(value).replace(/"/g, '""')}"`;
+// Prefix formula-like values so spreadsheet applications treat participant input as text.
+const sanitizeCsvValue = (value) => {
+  const text = csvValue(value);
+  return /^[\s\uFEFF]*[=+\-@]/u.test(text) ? "'" + text : text;
+};
+
+const csvCell = (value) => `"${sanitizeCsvValue(value).replace(/"/g, '""')}"`;
 
 const csvDate = (value) => {
   if (!value) return "";
