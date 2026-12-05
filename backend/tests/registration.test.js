@@ -407,7 +407,7 @@ describe("Registration lifecycle integration tests", () => {
     const updated = registrations[0];
 
     assert.equal(response.status, 302);
-    assert.match(response.headers.get("location"), /status=accepted/);
+    assert.match(response.headers.get("location"), /status=confirmed/);
     assert.equal(updated.teamMembers[1].status, "accepted");
     assert.equal(updated.teamMembers[1].user, "user-member");
     assert.equal(updated.status, "registered");
