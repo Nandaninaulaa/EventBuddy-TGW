@@ -6,11 +6,11 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const mongoSanitize = require("express-mongo-sanitize");
 const { errorHandler } = require("./utils/errorHandler");
-const path = require("path");
 
 const http = require("http");
 const passport = require("./utils/passport");
 const { initSocket } = require("./socket");
+const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 
 const app = express();
 const server = http.createServer(app);
@@ -78,7 +78,7 @@ const globalLimiter = rateLimit({
 app.use("/api", globalLimiter);
 
 // Serve uploaded files statically
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads", express.static(UPLOADS_DIRECTORY));
 
 // Mount API Routes
 app.use("/api/auth", require("./routes/auth"));
