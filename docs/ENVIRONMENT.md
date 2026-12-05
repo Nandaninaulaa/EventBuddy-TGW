@@ -20,7 +20,7 @@ This document provides a comprehensive reference for all environment variables u
 |---|---|---|---|---|---|
 | `NODE_ENV` | Sets execution environment mode | Optional | `development` | Server, Error Handler, Rate Limiter | Values: `development`, `production`, `test`. In production, strict rate limiting and sanitized errors are enforced. |
 | `PORT` | HTTP port on which Express listens | Optional | `5000` | `server.js` | Must be an integer between 1024 and 65535. |
-| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy` | `server.js`, Mongoose | Primary URI. Connects to local MongoDB daemon or MongoDB Atlas cluster. |
+| `MONGO_URI` | MongoDB connection connection string | **Required** | `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` | `server.js`, Mongoose | Primary URI. Connects to MongoDB Atlas or a local replica set. Registration seat reservations and waitlist promotions use transactions; a standalone local MongoDB server is not sufficient. |
 | `MONGODB_URI` | Legacy alias for MongoDB connection | Optional | (Fallback to `MONGO_URI`) | `server.js` | Supported for backwards compatibility with existing deployment environments. |
 | `REDIS_URL` | Shared Redis connection for the Socket.IO adapter | Optional; required for multi-instance real-time synchronization | *None* | `socket/index.js`, `server.js` | Use the same private Redis endpoint on every backend replica. Use `rediss://` for TLS. Without it, Socket.IO uses its in-memory single-process adapter. |
 | `CLIENT_URL` | Frontend origin URL for CORS & redirects | Optional | `http://localhost:5173` | CORS, Socket.IO, Auth, Emails | Used for CORS origin validation, email verification links, and OAuth post-login redirects. |
@@ -63,6 +63,8 @@ This document provides a comprehensive reference for all environment variables u
 ## 4. Setup Walkthrough
 
 ### Local Development Setup
+
+> **MongoDB replica set required:** Registration and waitlist capacity updates use transactions so seat counters and registration statuses commit atomically. MongoDB Atlas is ready for this. For local MongoDB, start `mongod` with `--replSet rs0`, then run `mongosh "mongodb://127.0.0.1:27017" --eval "rs.initiate()"` once. Use `mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0` as `MONGO_URI`.
 
 1. **Backend**:
    ```bash
