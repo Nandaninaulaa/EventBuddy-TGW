@@ -177,7 +177,7 @@ function validateFormAnswers(fields, answers) {
   ) {
     return {
       success: false,
-      message: "Response answers must be a JSON object.",
+      message: "Response answers must be a valid key-value object.",
     };
   }
 
