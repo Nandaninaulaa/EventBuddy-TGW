@@ -65,6 +65,20 @@ const resendOtpSchema = z.object({
 // 1.1 SOCIAL AUTHENTICATION (Google + Facebook)
 // ==========================================
 
+/**
+ * Determines the next onboarding step for an OAuth user based on missing profile fields.
+ *
+ * @param {object} user
+ * @returns {number}
+ */
+const getNextOnboardingStep = (user) => {
+  if (!user.phone || !user.role) return 1;
+  if (process.env.SMS_ENABLED === "true" && !user.isMobileVerified) return 2;
+  if ((user.role === "participant" && !user.college) || (user.role === "organizer" && !user.organizationName)) return 3;
+  if (!user.skills || user.skills.length === 0) return 4;
+  return 5;
+};
+
 const createOAuthCallbackHandler = (provider) => (req, res, next) => {
   passport.authenticate(provider, { session: false }, (err, data) => {
     const clientUrl = process.env.CLIENT_URL || process.env.FRONTEND_URL || "http://localhost:5173";
@@ -76,18 +90,7 @@ const createOAuthCallbackHandler = (provider) => (req, res, next) => {
     const token = user.generateJwt();
 
     if (isNew || !user.isOnboardingComplete) {
-      let nextStep = 1;
-      if (!user.phone || !user.role) {
-        nextStep = 1;
-      } else if (process.env.SMS_ENABLED === "true" && !user.isMobileVerified) {
-        nextStep = 2;
-      } else if ((user.role === "participant" && !user.college) || (user.role === "organizer" && !user.organizationName)) {
-        nextStep = 3;
-      } else if (!user.skills || user.skills.length === 0) {
-        nextStep = 4;
-      } else {
-        nextStep = 5;
-      }
+      const nextStep = getNextOnboardingStep(user);
       return res.redirect(`${clientUrl}/onboarding?token=${token}&step=${nextStep}&role=${user.role}&provider=${provider}`);
     }
 
