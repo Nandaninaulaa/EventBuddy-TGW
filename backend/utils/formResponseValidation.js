@@ -129,20 +129,20 @@ function buildAnswerSchema(fields) {
         const optionMessage =
           "Field '" + label + "' contains an option that is not configured.";
 
-        valueSchema = z
-          .array(z.string().refine((value) => configuredOptions.has(value), optionMessage))
-          .superRefine((values, context) => {
-            if (new Set(values).size !== values.length) {
-              context.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: "Field '" + label + "' cannot contain duplicate options.",
-              });
-            }
-          });
+        const checkboxArraySchema = required
+          ? z
+              .array(z.string().refine((value) => configuredOptions.has(value), optionMessage))
+              .min(1, requiredMessage)
+          : z.array(z.string().refine((value) => configuredOptions.has(value), optionMessage));
 
-        if (required) {
-          valueSchema = valueSchema.min(1, requiredMessage);
-        }
+        valueSchema = checkboxArraySchema.superRefine((values, context) => {
+          if (new Set(values).size !== values.length) {
+            context.addIssue({
+              code: z.ZodIssueCode.custom,
+              message: "Field '" + label + "' cannot contain duplicate options.",
+            });
+          }
+        });
         break;
       }
 
