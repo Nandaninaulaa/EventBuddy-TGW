@@ -1099,7 +1099,7 @@ const reconcileEventSockets = async (eventId) => {
             getSocketUser(socket)
           );
           if (!chAccess.allowed) {
-            if (leaveSocketCommunityRooms(socket, community)) {
+            if (await leaveSocketCommunityRooms(socket, community)) {
               revoked = true;
               revokeReason = "community_access_revoked";
             }
