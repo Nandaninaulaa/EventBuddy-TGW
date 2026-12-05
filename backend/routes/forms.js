@@ -203,7 +203,6 @@ router.post("/:formId/respond", async (req, res, next) => {
     if (!validation.success) {
       return next(new AppError(validation.message, 400));
     }
-    }
 
     const response = await FormResponse.create({
       form: form._id,
