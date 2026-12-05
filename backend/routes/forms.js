@@ -10,7 +10,6 @@ const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
 const emailService = require("../utils/emailService");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
-
 // Zod schema for generating a form
 const generateFormSchema = z.object({
   formType: z.enum(["registration", "mentor", "feedback", "custom"]),
@@ -200,8 +199,10 @@ router.post("/:formId/respond", async (req, res, next) => {
 
     const answers = req.body?.answers;
     const validation = validateFormAnswers(form.fields, answers);
+
     if (!validation.success) {
       return next(new AppError(validation.message, 400));
+    }
     }
 
     const response = await FormResponse.create({
