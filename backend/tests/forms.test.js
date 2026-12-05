@@ -277,7 +277,7 @@ describe("Form Public & Response Routes (Offline Mocked)", () => {
         isPublished: true,
         fields: [
           { label: "Full Name", type: "text", required: true },
-          { label: "Tracks", type: "checkbox", required: false },
+          { label: "Tracks", type: "checkbox", options: ["AI", "Web3"], required: false },
         ],
         event: {
           title: "WSOC 2026",
