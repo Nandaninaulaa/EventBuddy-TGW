@@ -172,8 +172,10 @@ describe("Registration lifecycle integration tests", () => {
       makeQuery(idOf(id) === event._id ? event : null);
     Event.updateOne = async () => ({ acknowledged: true, modifiedCount: 1 });
     Event.findOneAndUpdate = async (_filter, update) => {
-      const increment = update.$inc?.registeredParticipantCount || 0;
-      event.registeredParticipantCount = (event.registeredParticipantCount || 0) + increment;
+      Object.assign(event, update.$set || {});
+      for (const [key, increment] of Object.entries(update.$inc || {})) {
+        event[key] = (event[key] || 0) + increment;
+      }
       return event;
     };
 
@@ -181,9 +183,11 @@ describe("Registration lifecycle integration tests", () => {
     Registration.find = (filter) => makeQuery(registrations.filter((registration) =>
       idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
     ));
-    Registration.exists = async (filter) => registrations.some((registration) =>
-      idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
-    ) ? { _id: "existing" } : null;
+    Registration.exists = (filter) => makeQuery(
+      registrations.some((registration) =>
+        idOf(registration.event) === idOf(filter.event) && registration.status === filter.status
+      ) ? { _id: "existing" } : null
+    );
     Registration.findOneAndUpdate = async (filter, update) => {
       const registration = registrations.find((item) =>
         item._id === idOf(filter._id) && item.status === filter.status
