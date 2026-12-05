@@ -6,11 +6,11 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const mongoSanitize = require("express-mongo-sanitize");
 const { errorHandler } = require("./utils/errorHandler");
+const path = require("path");
 
 const http = require("http");
 const passport = require("./utils/passport");
 const { initSocket } = require("./socket");
-const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
 
 const app = express();
 const server = http.createServer(app);
@@ -18,11 +18,8 @@ const server = http.createServer(app);
 // Trust reverse proxies (Vite, Nginx, Render, Railway, Vercel)
 app.set("trust proxy", 1);
 
-// Initialize Socket.io. When configured, Redis must be ready before accepting traffic.
-const socketServer = initSocket(server);
-socketServer.redisReady.catch((err) => {
-  console.error("[FATAL] Socket.IO Redis adapter initialization failed:", err);
-});
+// Initialize Socket.io
+initSocket(server);
 
 // Initialize Passport
 app.use(passport.initialize());
@@ -78,7 +75,7 @@ const globalLimiter = rateLimit({
 app.use("/api", globalLimiter);
 
 // Serve uploaded files statically
-app.use("/uploads", express.static(UPLOADS_DIRECTORY));
+app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 // Mount API Routes
 app.use("/api/auth", require("./routes/auth"));
@@ -89,6 +86,7 @@ app.use("/api/submissions", require("./routes/submissions"));
 app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
 require("./utils/emailCron"); // Start cron on boot
+require("./utils/eventAssetCleanupCron"); // Retry external assets left by event deletion
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
 app.use("/api/rounds", require("./routes/rounds"));
@@ -141,14 +139,13 @@ const MONGO_URI = process.env.MONGO_URI || process.env.MONGODB_URI || "mongodb:/
 
 mongoose
   .connect(MONGO_URI)
-  .then(async () => {
-    await socketServer.redisReady;
+  .then(() => {
     console.log("Connected successfully to MongoDB Atlas.");
     server.listen(PORT, () => {
       console.log(`Server listening on port ${PORT} [Mode: ${process.env.NODE_ENV || 'development'}]`);
     });
   })
   .catch((err) => {
-    console.error("Application startup failure:", err);
+    console.error("MongoDB Atlas connection failure:", err);
     process.exit(1);
   });

@@ -7,36 +7,6 @@ const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { getMaxTokens } = require("../utils/aiConfig");
 const rateLimit = require("express-rate-limit");
-const User = require("../models/User");
-const emailService = require("../utils/emailService");
-const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
-
-async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
-  for (const registration of registrations) {
-    const recipients =
-      registration.registrationType === "team" && Array.isArray(registration.teamMembers)
-        ? registration.teamMembers
-        : [await User.findById(registration.participant).select("name email")];
-
-    const notified = new Set();
-    for (const recipient of recipients.filter(Boolean)) {
-      const email = String(recipient.email || "").trim().toLowerCase();
-      if (!email || notified.has(email)) continue;
-      notified.add(email);
-
-      try {
-        await emailService.sendWaitlistPromotionEmail(
-          email,
-          recipient.name || "Participant",
-          eventTitle,
-          registration.teamName || ""
-        );
-      } catch (mailErr) {
-        console.error("Failed to send waitlist promotion email:", mailErr?.message || mailErr);
-      }
-    }
-  }
-}
 
 // Rate limiter for expensive AI generation calls (production protection with local bypass)
 const aiLimiter = rateLimit({
@@ -62,13 +32,6 @@ const eventValidationSchema = z.object({
   category: z.enum(["hackathon", "seminar", "conference", "workshop", "competition", "other"]),
   eventType: z.enum(["virtual", "physical", "hybrid"]),
   location: z.string().optional().default(""),
-  locationGeo: z.object({
-    type: z.literal("Point").optional().default("Point"),
-    coordinates: z.tuple([
-      z.number().min(-180, "Longitude must be between -180 and 180").max(180, "Longitude must be between -180 and 180"),
-      z.number().min(-90, "Latitude must be between -90 and 90").max(90, "Latitude must be between -90 and 90"),
-    ]),
-  }).optional(),
   virtualLink: z.string().optional().default(""),
   registrationStart: z.string().nullable().optional(),
   registrationEnd: z.string().nullable().optional(),
@@ -241,28 +204,9 @@ router.get("/organizer/stats", protect, authorize("organizer", "admin"), async (
 // @desc    Find events near geolocation coordinates with radius filter & distance calculation
 router.get("/nearby", async (req, res, next) => {
   try {
-    const hasLat = req.query.lat !== undefined && req.query.lat !== "";
-    const hasLng = req.query.lng !== undefined && req.query.lng !== "";
-    const lat = hasLat ? Number(req.query.lat) : NaN;
-    const lng = hasLng ? Number(req.query.lng) : NaN;
-
-    if (hasLat !== hasLng) {
-      return next(new AppError("Both lat and lng query parameters are required together.", 400));
-    }
-
-    if (hasLat && (!Number.isFinite(lat) || lat < -90 || lat > 90)) {
-      return next(new AppError("Invalid latitude. Must be between -90 and 90.", 400));
-    }
-    if (hasLng && (!Number.isFinite(lng) || lng < -180 || lng > 180)) {
-      return next(new AppError("Invalid longitude. Must be between -180 and 180.", 400));
-    }
-
-    const hasRadius = req.query.radius !== undefined && req.query.radius !== "";
-    const radiusKm = hasRadius ? Number(req.query.radius) : 50;
-    if (!Number.isFinite(radiusKm) || radiusKm <= 0) {
-      return next(new AppError("Invalid radius. Must be a positive number.", 400));
-    }
-
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const radiusKm = parseFloat(req.query.radius) || 50;
     const { category, status } = req.query;
 
     const query = {
@@ -318,11 +262,7 @@ router.get("/nearby", async (req, res, next) => {
           distanceKm: distance !== null ? Math.round(distance * 10) / 10 : null,
         };
       })
-      // Policy:
-      // - Virtual events have no physical coordinates and are included with distanceKm = 0.
-      // - Physical/hybrid events without valid non-[0,0] coordinates receive distanceKm = null
-      //   and are excluded from radius-based nearby results.
-      .filter((e) => e.distanceKm !== null && e.distanceKm <= radiusKm)
+      .filter((e) => e.distanceKm === null || e.distanceKm <= radiusKm)
       .sort((a, b) => {
         if (a.distanceKm === null) return 1;
         if (b.distanceKm === null) return -1;
@@ -516,15 +456,6 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
       { new: true, runValidators: true }
     ).populate("organizer", "name email avatar");
 
-    // Capacity increases may make queued solo or team registrations eligible.
-    try {
-      const promoted = await promoteWaitlistedRegistrations(updatedEvent._id);
-      await notifyPromotedWaitlistRegistrations(promoted, updatedEvent.title);
-    } catch (promotionErr) {
-      // Keep the successful event update independent from notification/promotion retries.
-      console.error("Waitlist promotion after event update failed:", promotionErr);
-    }
-
     // Reconcile live socket subscriptions against updated status/visibility
     try {
       const { reconcileEventSockets } = require("../socket");
@@ -553,42 +484,13 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
       return next(new AppError("Event not found.", 404));
     }
 
-    // Owner check (or system admin)
     if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to delete this event.", 403));
     }
 
-    // Require cascade models locally to avoid circular dependency / cluttering top imports
-    const Registration = require("../models/Registration");
-    const Submission = require("../models/Submission");
-    const Form = require("../models/Form");
-    const FormResponse = require("../models/FormResponse");
-    const ScheduledEmail = require("../models/ScheduledEmail");
+    const { deleteEvent } = require("../utils/eventDeletionService");
+    await deleteEvent(req.params.id);
 
-    // Remove associated tracks
-    await Track.deleteMany({ event: req.params.id });
-
-    // Remove registrations
-    await Registration.deleteMany({ event: req.params.id });
-
-    // Remove submissions
-    await Submission.deleteMany({ event: req.params.id });
-
-    // Find and remove associated forms & form responses
-    const forms = await Form.find({ event: req.params.id });
-    const formIds = forms.map(form => form._id);
-    if (formIds.length > 0) {
-      await FormResponse.deleteMany({ form: { $in: formIds } });
-    }
-    await Form.deleteMany({ event: req.params.id });
-
-    // Remove scheduled emails
-    await ScheduledEmail.deleteMany({ event: req.params.id });
-
-    // Remove event
-    await Event.findByIdAndDelete(req.params.id);
-
-    // Revoke any connected sockets still subscribed to the deleted event or its community
     try {
       const { reconcileEventSockets } = require("../socket");
       if (typeof reconcileEventSockets === "function") {
@@ -600,7 +502,7 @@ router.delete("/:id", protect, authorize("organizer", "admin"), async (req, res,
 
     res.status(200).json({
       success: true,
-      message: "Event and all associated tracks, registrations, submissions, forms, responses, and scheduled emails deleted successfully."
+      message: "Event and all associated records deleted. Uploaded asset cleanup is queued for retry if the storage provider is temporarily unavailable.",
     });
   } catch (err) {
     next(err);
