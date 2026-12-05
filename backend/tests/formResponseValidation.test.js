@@ -154,7 +154,10 @@ test("checkbox answers must be arrays containing only configured options", () =>
 });
 
 test("preserves optional empty strings and empty checkbox arrays", () => {
-  const result = validateFormAnswers(fields, {
+  const optionalFields = fields.map((field) =>
+    field.label === "Track" ? { ...field, required: false } : field
+  );
+  const result = validateFormAnswers(optionalFields, {
     "Full name": "Nandani",
     "Email address": "nandani@example.com",
     Track: "",
