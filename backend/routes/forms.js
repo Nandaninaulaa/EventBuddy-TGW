@@ -8,7 +8,7 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { z } = require("zod");
 const { AI_MAX_TOKENS } = require("../utils/aiConfig");
-const { sendMailHelper } = require("../utils/emailService");
+const emailService = require("../utils/emailService");
 const { validateFormAnswers } = require("../utils/formResponseValidation");
 
 // Zod schema for generating a form
@@ -210,7 +210,7 @@ router.post("/:formId/respond", async (req, res, next) => {
     });
 
     if (form.event && form.event.organizer && form.event.organizer.email) {
-      sendMailHelper({
+      emailService.sendMailHelper({
         to: form.event.organizer.email,
         subject: `New Form Response: ${form.event.title}`,
         text: `Someone submitted a new response to your form: ${form.title}.`
