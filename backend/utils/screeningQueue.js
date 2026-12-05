@@ -1,22 +1,10 @@
 const crypto = require("crypto");
-const fs = require("fs");
-const path = require("path");
 const axios = require("axios");
 const Submission = require("../models/Submission");
 const Track = require("../models/Track");
 const { extractText } = require("./textExtractor");
 const aiService = require("./aiService");
 const { readLocalUpload } = require("./localStoragePaths");
-
-const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000;
-const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
-const DEFAULT_MAX_ATTEMPTS = 3;
-const DEFAULT_RETRY_BASE_DELAY_MS = 30 * 1000;
-
-const positiveInteger = (value, fallback) => {
-  const parsed = Number.parseInt(value, 10);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
-};
 
 const DEFAULT_LEASE_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_SCAN_INTERVAL_MS = 30 * 1000;
@@ -309,7 +297,7 @@ class ScreeningQueue {
 
       if (heartbeat.hasLostLease()) {
         throw new Error("Screening lease was lost before text extraction completed.");
-      }n
+      }
       console.log(
         `[Screening Queue] Extracting text from: ${submission.fileName}`
       );
