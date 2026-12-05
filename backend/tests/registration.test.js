@@ -83,6 +83,9 @@ describe("Registration lifecycle integration tests", () => {
     maxParticipants: null,
     registrationStart: null,
     registrationEnd: null,
+    save: async function () {
+      return this;
+    },
   };
 
   const originals = {
