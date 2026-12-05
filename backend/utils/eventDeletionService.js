@@ -76,11 +76,13 @@ async function deleteEvent(eventId) {
         throw error;
       }
 
-      const [submissions, forms, communities] = await Promise.all([
-        Submission.find({ event: eventId }).select("fileUrl").session(session),
-        Form.find({ event: eventId }).select("_id").session(session),
-        Community.find({ event: eventId }).select("_id").session(session),
-      ]);
+      // Keep operations sequential: the MongoDB Node driver does not support
+      // parallel operations on a single transaction session.
+      const submissions = await Submission.find({ event: eventId })
+        .select("fileUrl")
+        .session(session);
+      const forms = await Form.find({ event: eventId }).select("_id").session(session);
+      const communities = await Community.find({ event: eventId }).select("_id").session(session);
       const formIds = forms.map((form) => form._id);
       const communityIds = communities.map((community) => community._id);
       const messages = communityIds.length
@@ -107,19 +109,17 @@ async function deleteEvent(eventId) {
         await Poll.deleteMany({ community: { $in: communityIds } }, { session });
       }
 
-      await Promise.all([
-        Track.deleteMany({ event: eventId }, { session }),
-        Round.deleteMany({ event: eventId }, { session }),
-        Registration.deleteMany({ event: eventId }, { session }),
-        Submission.deleteMany({ event: eventId }, { session }),
-        FormResponse.deleteMany({ form: { $in: formIds } }, { session }),
-        Form.deleteMany({ event: eventId }, { session }),
-        ScheduledEmail.deleteMany({ event: eventId }, { session }),
-        Announcement.deleteMany({ event: eventId }, { session }),
-        Community.deleteMany({ event: eventId }, { session }),
-        TeamRequest.deleteMany({ event: eventId }, { session }),
-        Event.deleteOne({ _id: eventId }, { session }),
-      ]);
+      await Track.deleteMany({ event: eventId }, { session });
+      await Round.deleteMany({ event: eventId }, { session });
+      await Registration.deleteMany({ event: eventId }, { session });
+      await Submission.deleteMany({ event: eventId }, { session });
+      await FormResponse.deleteMany({ form: { $in: formIds } }, { session });
+      await Form.deleteMany({ event: eventId }, { session });
+      await ScheduledEmail.deleteMany({ event: eventId }, { session });
+      await Announcement.deleteMany({ event: eventId }, { session });
+      await Community.deleteMany({ event: eventId }, { session });
+      await TeamRequest.deleteMany({ event: eventId }, { session });
+      await Event.deleteOne({ _id: eventId }, { session });
     });
   } finally {
     await session.endSession();
