@@ -118,15 +118,24 @@ router.post(
           }
         }
 
-        const registration = existing ?? new Registration(key);
-        registration.set({
+        let registration;
+        const fields = {
           registrationType,
           status: isTeam ? "pending" : "registered",
           teamName: isTeam ? teamName.trim() : "",
           teamMembers: members,
           registeredAt: now,
-        });
-        await registration.save({ session });
+        };
+        if (existing) {
+          existing.set(fields);
+          await existing.save({ session });
+          registration = existing;
+        } else if (session) {
+          const [created] = await Registration.create([{ ...key, ...fields }], { session });
+          registration = created;
+        } else {
+          registration = await Registration.create({ ...key, ...fields });
+        }
         return { event, registration };
       }, {
         readPreference: "primary",
