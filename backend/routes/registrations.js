@@ -70,8 +70,8 @@ router.post(
     try {
       const { registrationType, teamName, teamMembers } = req.body;
       const isTeam = registrationType === "team";
-      const runInTransaction = (fn) =>
-        Event.db.readyState === 1 ? Event.db.transaction(fn) : fn(null);
+      const runInTransaction = (fn, options) =>
+        Event.db.readyState === 1 ? Event.db.transaction(fn, options) : fn(null);
       const { event, registration } = await runInTransaction(async (session) => {
         // Every reservation writes the same event document before reading occupied seats.
         // MongoDB retries conflicting transactions against a fresh snapshot.
