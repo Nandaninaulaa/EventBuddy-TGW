@@ -131,7 +131,8 @@
           "password": {
             "type": "string",
             "minLength": 8,
-            "description": "Must include uppercase, numeric and special characters."
+            "description": "Must include uppercase, numeric and special characters.",
+            "pattern": "^(?=.*[A-Z])(?=.*[0-9])(?=.*[^A-Za-z0-9]).{8,}$"
           },
           "role": {
             "type": "string",
@@ -155,7 +156,8 @@
             "format": "email"
           },
           "password": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           }
         }
       },
@@ -167,7 +169,8 @@
         ],
         "properties": {
           "userId": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "otp": {
             "type": "string",
@@ -184,7 +187,8 @@
         ],
         "properties": {
           "userId": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "emailOtp": {
             "type": "string",
@@ -197,6 +201,150 @@
             "maxLength": 6
           }
         }
+      },
+      "ResendOtpRequest": {
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "userId"
+        ]
+      },
+      "EventRequest": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 3
+          },
+          "description": {
+            "type": "string",
+            "minLength": 10
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "hackathon",
+              "seminar",
+              "conference",
+              "workshop",
+              "competition",
+              "other"
+            ]
+          },
+          "eventType": {
+            "type": "string",
+            "enum": [
+              "virtual",
+              "physical",
+              "hybrid"
+            ]
+          },
+          "location": {
+            "type": "string",
+            "default": ""
+          },
+          "virtualLink": {
+            "type": "string",
+            "default": ""
+          },
+          "locationGeo": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "Point"
+                ],
+                "default": "Point"
+              },
+              "coordinates": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2,
+                "description": "Longitude [-180,180], latitude [-90,90], in that order."
+              }
+            },
+            "required": [
+              "coordinates"
+            ]
+          },
+          "registrationStart": {
+            "type": "string",
+            "nullable": true
+          },
+          "registrationEnd": {
+            "type": "string",
+            "nullable": true
+          },
+          "eventStart": {
+            "type": "string",
+            "minLength": 1
+          },
+          "eventEnd": {
+            "type": "string",
+            "minLength": 1
+          },
+          "submissionDeadline": {
+            "type": "string",
+            "nullable": true
+          },
+          "maxParticipants": {
+            "type": "number",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft",
+              "published",
+              "ongoing",
+              "completed",
+              "cancelled"
+            ],
+            "default": "draft"
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "private"
+            ],
+            "default": "public"
+          },
+          "allowSolo": {
+            "type": "boolean",
+            "default": true
+          },
+          "allowTeam": {
+            "type": "boolean",
+            "default": true
+          },
+          "minTeamSize": {
+            "type": "number",
+            "default": 2
+          },
+          "maxTeamSize": {
+            "type": "number",
+            "default": 4
+          }
+        },
+        "required": [
+          "title",
+          "description",
+          "category",
+          "eventType",
+          "eventStart",
+          "eventEnd"
+        ],
+        "description": "Event start precedes end; registration start precedes registration end, which cannot follow event start; submission deadline cannot follow event end. At least one participation format must be enabled."
       }
     }
   },
@@ -275,9 +423,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/RegisterRequest"
               }
             }
           }
@@ -358,9 +504,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/DualOtpVerificationRequest"
               }
             }
           }
@@ -441,9 +585,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/ResendOtpRequest"
               }
             }
           }
@@ -524,9 +666,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/OtpVerificationRequest"
               }
             }
           }
@@ -607,9 +747,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/ResendOtpRequest"
               }
             }
           }
@@ -690,9 +828,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/LoginRequest"
               }
             }
           }
@@ -774,8 +910,15 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  }
+                },
+                "required": [
+                  "email"
+                ]
               }
             }
           }
@@ -857,8 +1000,25 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "newPassword": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": [
+                  "token",
+                  "email",
+                  "newPassword"
+                ]
               }
             }
           }
@@ -945,8 +1105,21 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "participant",
+                      "organizer"
+                    ]
+                  }
+                }
               }
             }
           }
@@ -1033,8 +1206,62 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "organizationName": {
+                    "type": "string"
+                  },
+                  "organizationType": {
+                    "type": "string"
+                  },
+                  "organizationWebsite": {
+                    "type": "string"
+                  },
+                  "designation": {
+                    "type": "string"
+                  },
+                  "city": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "country": {
+                    "type": "string"
+                  },
+                  "gstNumber": {
+                    "type": "string"
+                  },
+                  "degree": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "college": {
+                    "type": "string"
+                  },
+                  "yearOfStudy": {
+                    "type": "string"
+                  },
+                  "graduationYear": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "participant",
+                      "organizer"
+                    ]
+                  }
+                },
+                "description": "Organizer requires a nonblank organizationName; participant requires a nonblank college. Effective role depends on stored role and supplied fields."
               }
             }
           }
@@ -1121,8 +1348,56 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "organizationDescription": {
+                    "type": "string"
+                  },
+                  "expectedMonthlyEvents": {
+                    "type": "string"
+                  },
+                  "linkedinUrl": {
+                    "type": "string"
+                  },
+                  "githubUrl": {
+                    "type": "string"
+                  },
+                  "portfolioUrl": {
+                    "type": "string"
+                  },
+                  "bio": {
+                    "type": "string",
+                    "description": "Trimmed to 250 characters."
+                  },
+                  "socialLinks": {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  "previousEventsCount": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "domainInterests": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "lookingForTeam": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }
@@ -1209,8 +1484,11 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "avatar": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -1373,8 +1651,97 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "phone": {
+                    "type": "string"
+                  },
+                  "avatar": {
+                    "type": "string"
+                  },
+                  "bio": {
+                    "type": "string"
+                  },
+                  "course": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "college": {
+                    "type": "string"
+                  },
+                  "studyYear": {
+                    "type": "string"
+                  },
+                  "companyName": {
+                    "type": "string"
+                  },
+                  "companyType": {
+                    "type": "string"
+                  },
+                  "designation": {
+                    "type": "string"
+                  },
+                  "companyWebsite": {
+                    "type": "string"
+                  },
+                  "linkedinUrl": {
+                    "type": "string"
+                  },
+                  "githubUrl": {
+                    "type": "string"
+                  },
+                  "portfolioUrl": {
+                    "type": "string"
+                  },
+                  "city": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  },
+                  "country": {
+                    "type": "string"
+                  },
+                  "graduationYear": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "cgpa": {
+                    "oneOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ]
+                  },
+                  "skills": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "domainInterests": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "lookingForTeam": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }
@@ -1868,9 +2235,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/EventRequest"
               }
             }
           }
@@ -2056,6 +2421,12 @@
             },
             "description": "MongoDB document ID."
           }
+        ],
+        "security": [
+          {},
+          {
+            "BearerAuth": []
+          }
         ]
       },
       "put": {
@@ -2147,9 +2518,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "$ref": "#/components/schemas/EventRequest"
               }
             }
           }
@@ -2560,8 +2929,21 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "draft",
+                      "published",
+                      "ongoing",
+                      "completed",
+                      "cancelled"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
               }
             }
           }
@@ -2643,8 +3025,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "category": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "topic"
+                ]
               }
             }
           }
@@ -2735,7 +3127,26 @@
             },
             "description": "MongoDB document ID."
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "banner": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "required": [
+                  "banner"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/events/{id}/evaluation-criteria": {
@@ -2829,8 +3240,36 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "criteria": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "weight": {
+                          "oneOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    "description": "Nonempty criteria weights must total 100 within tolerance of 1."
+                  }
+                },
+                "required": [
+                  "criteria"
+                ]
               }
             }
           }
@@ -2928,8 +3367,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "email"
+                ]
               }
             }
           }
@@ -3122,9 +3571,64 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "registrationType": {
+                        "type": "string",
+                        "enum": [
+                          "solo"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "registrationType"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "registrationType": {
+                        "type": "string",
+                        "enum": [
+                          "team"
+                        ]
+                      },
+                      "teamName": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "teamMembers": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "email": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "email"
+                          ]
+                        },
+                        "minItems": 1,
+                        "description": "Unique emails; team size including leader must satisfy event limits."
+                      }
+                    },
+                    "required": [
+                      "registrationType",
+                      "teamName",
+                      "teamMembers"
+                    ]
+                  }
+                ]
               }
             }
           }
@@ -3309,13 +3813,14 @@
           "invitation"
         ],
         "responses": {
-          "200": {
-            "description": "Returns the requested resource or confirms the operation.",
-            "content": {
-              "application/json": {
+          "302": {
+            "description": "Redirect to the frontend invitation response page with success or error status.",
+            "headers": {
+              "Location": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
-                }
+                  "type": "string"
+                },
+                "description": "Frontend invitation response URL."
               }
             }
           },
@@ -3648,7 +4153,51 @@
             },
             "description": "MongoDB event ID."
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  },
+                  "projectTitle": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "projectDescription": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "trackId": {
+                    "type": "string"
+                  },
+                  "repoUrl": {
+                    "type": "string"
+                  },
+                  "demoUrl": {
+                    "type": "string"
+                  },
+                  "videoUrl": {
+                    "type": "string"
+                  },
+                  "roundId": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file",
+                  "projectTitle",
+                  "projectDescription"
+                ]
+              }
+            }
+          }
+        }
       },
       "get": {
         "summary": "List submissions for an event",
@@ -3903,8 +4452,24 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "finalScore": {
+                    "type": "number"
+                  },
+                  "criterionScores": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "feedback": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
               }
             }
           }
@@ -4002,8 +4567,16 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "topN": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 10
+                  },
+                  "notifyEmail": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }
@@ -4094,19 +4667,7 @@
             },
             "description": "MongoDB document ID."
           }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
-              }
-            }
-          }
-        }
+        ]
       }
     },
     "/submissions/{id}/re-screen": {
@@ -4193,19 +4754,7 @@
             },
             "description": "MongoDB document ID."
           }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
-              }
-            }
-          }
-        }
+        ]
       }
     },
     "/submissions/event/{eventId}/ai-shortlist": {
@@ -4299,8 +4848,18 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "updateStatus": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "prompt"
+                ]
               }
             }
           }
@@ -4391,19 +4950,7 @@
             },
             "description": "MongoDB event ID."
           }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
-              }
-            }
-          }
-        }
+        ]
       }
     },
     "/submissions/{id}/status": {
@@ -4497,8 +5044,23 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "screening_pending",
+                      "screened",
+                      "submitted",
+                      "under_review",
+                      "shortlisted",
+                      "rejected",
+                      "winner"
+                    ]
+                  }
+                },
+                "required": [
+                  "status"
+                ]
               }
             }
           }
@@ -4601,11 +5163,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Returns a CSV file.",
+            "description": "Exported file.",
             "content": {
-              "application/json": {
+              "text/csv": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -4688,11 +5251,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Returns a XLSX file.",
+            "description": "Exported file.",
             "content": {
-              "application/json": {
+              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -4775,11 +5339,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Returns a PDF file.",
+            "description": "Exported file.",
             "content": {
-              "application/json": {
+              "application/pdf": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
@@ -5031,8 +5596,35 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "formType": {
+                    "type": "string",
+                    "enum": [
+                      "registration",
+                      "mentor",
+                      "feedback",
+                      "custom"
+                    ]
+                  },
+                  "targetAudience": {
+                    "type": "string",
+                    "enum": [
+                      "participants",
+                      "mentors",
+                      "judges",
+                      "public"
+                    ]
+                  },
+                  "prompt": {
+                    "type": "string",
+                    "minLength": 3
+                  }
+                },
+                "required": [
+                  "formType",
+                  "targetAudience",
+                  "prompt"
+                ]
               }
             }
           }
@@ -5130,8 +5722,80 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "formType": {
+                    "type": "string",
+                    "enum": [
+                      "registration",
+                      "mentor",
+                      "feedback",
+                      "custom"
+                    ]
+                  },
+                  "targetAudience": {
+                    "type": "string",
+                    "enum": [
+                      "participants",
+                      "mentors",
+                      "judges",
+                      "public"
+                    ]
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "email",
+                            "dropdown",
+                            "checkbox",
+                            "radio",
+                            "textarea"
+                          ]
+                        },
+                        "options": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "required": {
+                          "type": "boolean"
+                        },
+                        "placeholder": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "type"
+                      ]
+                    },
+                    "minItems": 1
+                  },
+                  "isPublished": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "title",
+                  "fields"
+                ]
               }
             }
           }
@@ -5391,8 +6055,34 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "additionalProperties": true,
-                "description": "Fields are validated by the corresponding Express route. See the operation description and implementation for route-specific constraints."
+                "properties": {
+                  "answers": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "oneOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "description": "Answers keyed by form field; validated against the published form."
+                  }
+                },
+                "required": [
+                  "answers"
+                ]
               }
             }
           }
@@ -5495,11 +6185,12 @@
         ],
         "responses": {
           "200": {
-            "description": "Returns the requested resource or confirms the operation.",
+            "description": "Exported file.",
             "content": {
-              "application/json": {
+              "text/csv": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuccessResponse"
+                  "type": "string",
+                  "format": "binary"
                 }
               }
             }
