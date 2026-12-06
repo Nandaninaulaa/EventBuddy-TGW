@@ -138,18 +138,22 @@ router.post(
         return next(new AppError("Project title and description are required.", 400));
       }
 
-      if (
-        trackId &&
-        (!isObjectIdOrHexString(trackId) || !(await Track.exists({ _id: trackId, event: event._id })))
-      ) {
-        return next(new AppError("Invalid track for this event.", 400));
+      if (trackId != null && trackId !== "") {
+        if (typeof trackId !== "string" || !isObjectIdOrHexString(trackId)) {
+          return next(new AppError("Invalid track for this event.", 400));
+        }
+        if (!(await Track.exists({ _id: { $eq: trackId }, event: event._id }))) {
+          return next(new AppError("Invalid track for this event.", 400));
+        }
       }
 
-      if (
-        roundId &&
-        (!isObjectIdOrHexString(roundId) || !(await Round.exists({ _id: roundId, event: event._id })))
-      ) {
-        return next(new AppError("Invalid round for this event.", 400));
+      if (roundId != null && roundId !== "") {
+        if (typeof roundId !== "string" || !isObjectIdOrHexString(roundId)) {
+          return next(new AppError("Invalid round for this event.", 400));
+        }
+        if (!(await Round.exists({ _id: { $eq: roundId }, event: event._id }))) {
+          return next(new AppError("Invalid round for this event.", 400));
+        }
       }
 
       // Upload file via storage service only after request validation succeeds

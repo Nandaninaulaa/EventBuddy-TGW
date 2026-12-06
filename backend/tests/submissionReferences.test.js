@@ -43,9 +43,9 @@ function mockSubmissionServices(t, { trackEvent = eventId, roundEvent = eventId 
 
   return {
     findTrack: t.mock.method(Track, "exists", async (filter) =>
-      filter._id === trackId && filter.event === trackEvent ? { _id: trackId } : null),
+      filter._id.$eq === trackId && filter.event === trackEvent ? { _id: trackId } : null),
     findRound: t.mock.method(Round, "exists", async (filter) =>
-      filter._id === roundId && filter.event === roundEvent ? { _id: roundId } : null),
+      filter._id.$eq === roundId && filter.event === roundEvent ? { _id: roundId } : null),
     upload: t.mock.method(storageService, "upload", async () => "https://example.test/submission.pdf"),
     save: t.mock.method(Submission, "create", async (data) => ({ _id: "submission", ...data })),
   };
@@ -80,8 +80,8 @@ test("submission creation scopes both optional references to the current event",
   const result = await submitWith({ trackId, roundId });
 
   assert.equal(result.status, 201);
-  assert.deepEqual(findTrack.mock.calls[0].arguments, [{ _id: trackId, event: eventId }]);
-  assert.deepEqual(findRound.mock.calls[0].arguments, [{ _id: roundId, event: eventId }]);
+  assert.deepEqual(findTrack.mock.calls[0].arguments, [{ _id: { $eq: trackId }, event: eventId }]);
+  assert.deepEqual(findRound.mock.calls[0].arguments, [{ _id: { $eq: roundId }, event: eventId }]);
   assert.equal(save.mock.calls[0].arguments[0].track, trackId);
   assert.equal(save.mock.calls[0].arguments[0].round, roundId);
 });
@@ -96,6 +96,22 @@ test("submission creation accepts omitted and empty optional references", async 
   assert.equal(findRound.mock.callCount(), 0);
   assert.equal(save.mock.calls[0].arguments[0].track, null);
   assert.equal(save.mock.calls[0].arguments[0].round, null);
+});
+
+test("submission creation rejects non-string references before querying either model", async (t) => {
+  const { findTrack, findRound, upload, save } = mockSubmissionServices(t);
+
+  const invalidTrack = await submitWith({ trackId: { id: trackId } });
+  const invalidRound = await submitWith({ roundId: [roundId] });
+
+  assert.equal(invalidTrack.error?.statusCode, 400);
+  assert.equal(invalidTrack.error.message, "Invalid track for this event.");
+  assert.equal(invalidRound.error?.statusCode, 400);
+  assert.equal(invalidRound.error.message, "Invalid round for this event.");
+  assert.equal(findTrack.mock.callCount(), 0);
+  assert.equal(findRound.mock.callCount(), 0);
+  assert.equal(upload.mock.callCount(), 0);
+  assert.equal(save.mock.callCount(), 0);
 });
 
 for (const { label, references, available, model } of [
