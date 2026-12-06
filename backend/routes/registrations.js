@@ -70,9 +70,10 @@ router.post(
     try {
       const { registrationType, teamName, teamMembers } = req.body;
       const isTeam = registrationType === "team";
-      const runInTransaction = (fn, options) =>
-        Event.db.readyState === 1 ? Event.db.transaction(fn, options) : fn(null);
-      const { event, registration } = await runInTransaction(async (session) => {
+      if (Event.db.readyState !== 1) {
+        return next(new AppError("Database connection is not ready for transactional registration.", 503));
+      }
+      const { event, registration } = await Event.db.transaction(async (session) => {
         // Every reservation writes the same event document before reading occupied seats.
         // MongoDB retries conflicting transactions against a fresh snapshot.
         const event = await Event.findByIdAndUpdate(
@@ -157,7 +158,7 @@ router.post(
       }
 
       // Notify only after commit, since the transaction callback can be retried.
-      for (const member of registration.teamMembers) {
+      for (const member of registration.teamMembers || []) {
         if (member.status === "pending") {
           const invitationUrl = `${req.protocol}://${req.get("host")}/api/registrations/invitation/${registration._id}/respond?email=${encodeURIComponent(member.email)}`;
           try {
