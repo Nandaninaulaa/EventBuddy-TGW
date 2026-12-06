@@ -7,7 +7,7 @@ const MAX_PORT = 65535;
  * Returns DEFAULT_PORT (5000) when PORT is unset or empty, and throws a
  * descriptive Error if configured to a non-integer or out-of-range value.
  */
-function validatePort(rawPort = process.env.PORT) {
+function validatePort(rawPort) {
   if (rawPort === undefined || rawPort === null || String(rawPort).trim() === "") {
     return DEFAULT_PORT;
   }
