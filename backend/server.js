@@ -95,10 +95,11 @@ app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
 
-// Healthcheck Route
-app.get("/api/health", (req, res) => {
-  res.status(200).json({ success: true, message: "EventBuddy API is online" });
-});
+const { livenessHandler, createReadinessHandler } = require("./utils/healthCheck");
+
+// Healthcheck Routes (liveness + dependency-aware readiness)
+app.get("/api/health", livenessHandler);
+app.get("/api/health/ready", createReadinessHandler());
 
 // Live Platform Stats (Public)
 app.get("/api/stats", async (req, res) => {
