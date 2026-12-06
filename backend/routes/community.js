@@ -403,6 +403,76 @@ router.get(
   }
 );
 
+const MIN_POLL_OPTIONS = 2;
+const MAX_POLL_OPTIONS = 10;
+const MAX_POLL_QUESTION_LENGTH = 300;
+const MAX_POLL_OPTION_LENGTH = 100;
+
+/**
+ * Validate and normalize poll creation payload.
+ * Returns { error } on invalid input or { question, options, expiresAt } on success.
+ */
+function validatePollPayload({ question, options, expiresAt }) {
+  if (typeof question !== "string" || !question.trim()) {
+    return { error: "Poll question is required." };
+  }
+  const normalizedQuestion = question.trim();
+  if (normalizedQuestion.length > MAX_POLL_QUESTION_LENGTH) {
+    return {
+      error: `Poll question cannot exceed ${MAX_POLL_QUESTION_LENGTH} characters.`,
+    };
+  }
+
+  if (!Array.isArray(options) || options.length < MIN_POLL_OPTIONS) {
+    return { error: `At least ${MIN_POLL_OPTIONS} poll options are required.` };
+  }
+  if (options.length > MAX_POLL_OPTIONS) {
+    return { error: `A poll cannot have more than ${MAX_POLL_OPTIONS} options.` };
+  }
+
+  const normalizedOptions = [];
+  const seenOptions = new Set();
+  for (const opt of options) {
+    if (typeof opt !== "string") {
+      return { error: "Each poll option must be a string." };
+    }
+    const trimmed = opt.trim();
+    if (!trimmed) {
+      return { error: "Poll options cannot be empty or whitespace-only." };
+    }
+    if (trimmed.length > MAX_POLL_OPTION_LENGTH) {
+      return {
+        error: `Each poll option cannot exceed ${MAX_POLL_OPTION_LENGTH} characters.`,
+      };
+    }
+    const key = trimmed.toLowerCase();
+    if (seenOptions.has(key)) {
+      return { error: "Poll options must be unique." };
+    }
+    seenOptions.add(key);
+    normalizedOptions.push(trimmed);
+  }
+
+  let parsedExpiresAt = null;
+  if (expiresAt !== undefined && expiresAt !== null && expiresAt !== "") {
+    if (typeof expiresAt !== "string" && !(expiresAt instanceof Date)) {
+      return { error: "Invalid expiresAt: must be a valid date." };
+    }
+    const candidate =
+      expiresAt instanceof Date ? new Date(expiresAt.getTime()) : new Date(expiresAt);
+    if (Number.isNaN(candidate.getTime())) {
+      return { error: "Invalid expiresAt: must be a valid date." };
+    }
+    parsedExpiresAt = candidate;
+  }
+
+  return {
+    question: normalizedQuestion,
+    options: normalizedOptions,
+    expiresAt: parsedExpiresAt,
+  };
+}
+
 // @route   POST /api/community/:communityId/channel/:channelId/polls
 // @desc    Create a new poll (Authorized members only, restricted in announcement channels)
 router.post(
@@ -422,10 +492,9 @@ router.post(
         return next(new AppError(access.reason, access.status || 403));
       }
 
-      if (!question?.trim())
-        return next(new AppError("Poll question is required.", 400));
-      if (!Array.isArray(options) || options.length < 2) {
-        return next(new AppError("At least 2 poll options are required.", 400));
+      const validated = validatePollPayload({ question, options, expiresAt });
+      if (validated.error) {
+        return next(new AppError(validated.error, 400));
       }
 
       // Restrict poll creation in announcement channels
@@ -446,9 +515,9 @@ router.post(
         );
       }
 
-      const formattedOptions = options.map((opt, idx) => ({
+      const formattedOptions = validated.options.map((text, idx) => ({
         id: `opt_${idx + 1}`,
-        text: String(opt).trim(),
+        text,
         votes: [],
       }));
 
@@ -456,9 +525,9 @@ router.post(
         community: communityId,
         channel: channelId,
         creator: req.user._id,
-        question: question.trim(),
+        question: validated.question,
         options: formattedOptions,
-        expiresAt: expiresAt || null,
+        expiresAt: validated.expiresAt,
       });
 
       await poll.populate("creator", "name avatar role");
