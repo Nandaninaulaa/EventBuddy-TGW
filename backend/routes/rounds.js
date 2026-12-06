@@ -6,6 +6,52 @@ const { protect, authorize, optionalAuth } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const { verifyEventAccess } = require("../socket");
 
+const ROUND_DATE_FIELDS = ["startDate", "endDate", "submissionDeadline"];
+
+/**
+ * Parse and validate round date fields and their chronological ordering.
+ * Empty strings and null clear optional dates; undefined preserves existing values.
+ */
+function parseAndValidateRoundDates(input, existing = null) {
+  const parsed = {};
+
+  for (const field of ROUND_DATE_FIELDS) {
+    const raw = input[field];
+    if (raw === undefined) {
+      parsed[field] = existing ? existing[field] ?? null : null;
+      continue;
+    }
+    if (raw === null || raw === "") {
+      parsed[field] = null;
+      continue;
+    }
+    if (typeof raw !== "string" && !(raw instanceof Date)) {
+      return { error: `Invalid ${field}: must be a valid date.` };
+    }
+    const date = raw instanceof Date ? new Date(raw.getTime()) : new Date(raw);
+    if (Number.isNaN(date.getTime())) {
+      return { error: `Invalid ${field}: must be a valid date.` };
+    }
+    parsed[field] = date;
+  }
+
+  if (parsed.startDate && parsed.endDate && parsed.startDate >= parsed.endDate) {
+    return { error: "Round start date must be earlier than end date." };
+  }
+
+  if (
+    parsed.submissionDeadline &&
+    parsed.endDate &&
+    parsed.submissionDeadline > parsed.endDate
+  ) {
+    return {
+      error: "Submission deadline must be at or before the round end date.",
+    };
+  }
+
+  return { dates: parsed };
+}
+
 // @route   GET /api/rounds/event/:eventId
 // @desc    Get rounds for an event, enforcing event visibility/status policy and round isPublic access control
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
@@ -61,6 +107,15 @@ router.post(
 
       const { name, description, roundType, order, startDate, endDate, submissionDeadline, maxParticipants, isPublic } = req.body;
 
+      const dateCheck = parseAndValidateRoundDates({
+        startDate,
+        endDate,
+        submissionDeadline,
+      });
+      if (dateCheck.error) {
+        return next(new AppError(dateCheck.error, 400));
+      }
+
       // Auto-assign order if not provided
       const existingRoundCount = await Round.countDocuments({ event: req.params.eventId });
       const roundOrder = order || existingRoundCount + 1;
@@ -71,15 +126,18 @@ router.post(
         description,
         roundType: roundType || "online",
         order: roundOrder,
-        startDate,
-        endDate,
-        submissionDeadline,
+        startDate: dateCheck.dates.startDate,
+        endDate: dateCheck.dates.endDate,
+        submissionDeadline: dateCheck.dates.submissionDeadline,
         maxParticipants,
         isPublic: isPublic !== undefined ? isPublic : true,
       });
 
       res.status(201).json({ success: true, round });
     } catch (err) {
+      if (err.name === "ValidationError") {
+        return next(new AppError(err.message, 400));
+      }
       next(err);
     }
   }
@@ -100,15 +158,28 @@ router.put(
         return next(new AppError("Not authorized to update this round.", 403));
       }
 
-      const allowed = ["name", "description", "roundType", "order", "startDate", "endDate", "status", "submissionDeadline", "maxParticipants", "isPublic"];
+      const dateCheck = parseAndValidateRoundDates(req.body, round);
+      if (dateCheck.error) {
+        return next(new AppError(dateCheck.error, 400));
+      }
+
+      const allowed = ["name", "description", "roundType", "order", "status", "maxParticipants", "isPublic"];
       allowed.forEach((field) => {
         if (req.body[field] !== undefined) round[field] = req.body[field];
+      });
+      ROUND_DATE_FIELDS.forEach((field) => {
+        if (req.body[field] !== undefined) {
+          round[field] = dateCheck.dates[field];
+        }
       });
 
       await round.save();
 
       res.status(200).json({ success: true, round });
     } catch (err) {
+      if (err.name === "ValidationError") {
+        return next(new AppError(err.message, 400));
+      }
       next(err);
     }
   }
