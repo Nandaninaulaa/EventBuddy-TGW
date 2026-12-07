@@ -61,7 +61,7 @@ jobs:
       - name: Start MongoDB replica set for integration tests
         run: |
           docker run -d --name mongo-rs -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
-          for i in $(seq 1 30); do
+          for _ in $(seq 1 30); do
             if docker exec mongo-rs mongosh --quiet --eval "db.adminCommand('ping').ok" >/dev/null 2>&1; then
               break
             fi
