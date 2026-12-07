@@ -33,17 +33,6 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
-      mongodb:
-        image: mongo:7
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval \"try { rs.status().ok } catch { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] }).ok }\""
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-          --entrypoint mongod
-        command: ["--replSet", "rs0", "--bind_ip_all"]
     defaults:
       run:
         working-directory: backend
@@ -68,6 +57,17 @@ jobs:
 
       - name: Syntax check backend scripts
         run: node --check server.js
+
+      - name: Start MongoDB replica set for integration tests
+        run: |
+          docker run -d --name mongo-rs -p 27017:27017 mongo:7 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec mongo-rs mongosh --quiet --eval "db.adminCommand('ping').ok" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec mongo-rs mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
 
       - name: Run backend unit test suite
         run: npm test
