@@ -139,7 +139,7 @@ describe("Event registration capacity", { skip: !mongoUri && "Set TEST_MONGO_URI
     assert.equal((await Event.findById(event._id)).registeredParticipantCount, null);
 
     const registrationId = pending.body.registration._id;
-    assert.equal(await respondToInvitation(registrationId, "accept", "teammate-1@example.test"), "accepted");
+    assert.equal(await respondToInvitation(registrationId, "accept", "teammate-1@example.test"), "confirmed");
     const confirmed = await Registration.findById(registrationId);
     assert.equal(confirmed.status, "registered");
     assert.equal(confirmed.teamMembers.length, 2);
