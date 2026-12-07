@@ -1109,6 +1109,12 @@ describe("Community & Announcement HTTP Route Authorization & PII Protection Tes
       (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: 12345 })).status,
       400
     );
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      assert.strictEqual(
+        (await postPoll({ question: "Best track?", options: ["AI", "Web"], expiresAt: impossibleDate })).status,
+        400
+      );
+    }
 
     // Valid payload
     const validRes = await postPoll({
