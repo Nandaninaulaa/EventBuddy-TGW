@@ -12,6 +12,44 @@ const ROUND_DATE_FIELDS = ["startDate", "endDate", "submissionDeadline"];
  * Parse and validate round date fields and their chronological ordering.
  * Empty strings and null clear optional dates; undefined preserves existing values.
  */
+function parseStrictDate(raw) {
+  if (raw instanceof Date) {
+    return Number.isNaN(raw.getTime()) ? null : new Date(raw.getTime());
+  }
+  if (typeof raw !== "string") return null;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  const isoMatch =
+    /^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.exec(
+      trimmed
+    );
+  if (!isoMatch) return null;
+
+  const year = Number(isoMatch[1]);
+  const month = Number(isoMatch[2]);
+  const day = Number(isoMatch[3]);
+  const check = new Date(Date.UTC(year, month - 1, day));
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  if (isoMatch[4] !== undefined) {
+    const hour = Number(isoMatch[4]);
+    const minute = Number(isoMatch[5]);
+    const second = isoMatch[6] !== undefined ? Number(isoMatch[6]) : 0;
+    if (hour > 23 || minute > 59 || second > 59) return null;
+  }
+
+  const parsed = new Date(trimmed);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function parseAndValidateRoundDates(input, existing = null) {
   const parsed = {};
 
@@ -25,11 +63,8 @@ function parseAndValidateRoundDates(input, existing = null) {
       parsed[field] = null;
       continue;
     }
-    if (typeof raw !== "string" && !(raw instanceof Date)) {
-      return { error: `Invalid ${field}: must be a valid date.` };
-    }
-    const date = raw instanceof Date ? new Date(raw.getTime()) : new Date(raw);
-    if (Number.isNaN(date.getTime())) {
+    const date = parseStrictDate(raw);
+    if (!date) {
       return { error: `Invalid ${field}: must be a valid date.` };
     }
     parsed[field] = date;

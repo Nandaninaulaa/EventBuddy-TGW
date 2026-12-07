@@ -782,5 +782,29 @@ describe("Round Date Ordering & Validation Tests", () => {
     assert.equal(validRes.status, 200);
     const data = await validRes.json();
     assert.equal(data.round.submissionDeadline, null);
+
+    // Reject impossible calendar dates on PUT
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      const badCalendarPut = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ endDate: impossibleDate }),
+      });
+      assert.equal(badCalendarPut.status, 400);
+    }
+
+    // Reject impossible calendar dates on POST
+    for (const impossibleDate of ["2026-02-30", "2026-04-31T10:00:00Z", "2025-02-29"]) {
+      const badCalendarPost = await fetch(`${baseUrl}/api/rounds/event/evt-1`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          name: "Bad Calendar Round",
+          startDate: impossibleDate,
+          endDate: "2026-06-10T10:00:00Z",
+        }),
+      });
+      assert.equal(badCalendarPost.status, 400);
+    }
   });
 });
