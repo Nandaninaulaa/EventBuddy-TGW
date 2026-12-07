@@ -6,58 +6,64 @@ const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const emailService = require("../utils/emailService");
+const {
+  getRegistrationSeatCount,
+  reserveSeatsInSession,
+  releaseSeatsInSession,
+  promoteWaitlistedInSession,
+  runInEventTransaction,
+} = require("../utils/waitlistService");
 
-async function getOccupiedParticipantCount(eventId, session) {
-  const activeRegistrations = await Registration.find(
-    { event: eventId, status: { $in: ["registered", "pending"] } },
-    "registrationType teamMembers"
-  ).session(session).lean();
+async function notifyRegistrationStatus(registration, eventTitle, promoted = false) {
+  const teamRecipients =
+    registration.registrationType === "team" && Array.isArray(registration.teamMembers)
+      ? registration.teamMembers
+      : null;
 
-  return activeRegistrations.reduce((total, registration) => {
-    if (registration.registrationType === "team" && registration.teamMembers?.length) {
-      return total + registration.teamMembers.length;
+  let recipients = teamRecipients;
+  if (!recipients) {
+    const participant = await User.findById(registration.participant).select("name email");
+    recipients = participant ? [{ name: participant.name, email: participant.email }] : [];
+  }
+
+  const uniqueRecipients = new Map();
+  for (const recipient of recipients) {
+    const email = String(recipient.email || "").trim().toLowerCase();
+    if (email && !uniqueRecipients.has(email)) {
+      uniqueRecipients.set(email, {
+        email,
+        name: recipient.name || "Participant",
+      });
     }
-    return total + 1;
-  }, 0);
+  }
+
+  for (const recipient of uniqueRecipients.values()) {
+    try {
+      if (promoted) {
+        await emailService.sendWaitlistPromotionEmail(
+          recipient.email,
+          recipient.name,
+          eventTitle,
+          registration.teamName || ""
+        );
+      } else {
+        await emailService.sendWaitlistJoinedEmail(
+          recipient.email,
+          recipient.name,
+          eventTitle,
+          registration.teamName || ""
+        );
+      }
+    } catch (mailErr) {
+      console.error("Failed to send waitlist status email:", mailErr?.message || mailErr);
+    }
+  }
 }
 
-async function getTeamMembers(teamName, teamMembers, event, leader, session) {
-  if (typeof teamName !== "string" || !teamName.trim()) {
-    throw new AppError("Team name is required for team registration.", 400);
+async function notifyPromotedRegistrations(registrations, eventTitle) {
+  for (const registration of registrations) {
+    await notifyRegistrationStatus(registration, eventTitle, true);
   }
-  if (!Array.isArray(teamMembers) || teamMembers.length === 0) {
-    throw new AppError("Please add team members for team registration.", 400);
-  }
-
-  const totalTeamSize = teamMembers.length + 1;
-  if (totalTeamSize < event.minTeamSize || totalTeamSize > event.maxTeamSize) {
-    throw new AppError(
-      `Invalid team size. Must be between ${event.minTeamSize} and ${event.maxTeamSize} members.`,
-      400
-    );
-  }
-
-  const members = [{
-    name: leader.name,
-    email: leader.email,
-    status: "accepted",
-    user: leader.id,
-  }];
-
-  for (const member of teamMembers) {
-    if (typeof member?.name !== "string" || !member.name.trim() ||
-        typeof member.email !== "string" || !member.email.trim()) {
-      throw new AppError("Invalid team member details. Name and Email are required.", 400);
-    }
-    const email = member.email.trim().toLowerCase();
-    if (email === leader.email.toLowerCase()) {
-      throw new AppError("Do not add yourself to the team members list.", 400);
-    }
-
-    const user = await User.findOne({ email }).select("_id").session(session);
-    members.push({ name: member.name.trim(), email, status: "pending", user: user?._id ?? null });
-  }
-  return members;
 }
 
 // @route   POST /api/registrations/event/:eventId
@@ -68,122 +74,370 @@ router.post(
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const { registrationType, teamName, teamMembers } = req.body;
-      const isTeam = registrationType === "team";
-      if (Event.db.readyState !== 1) {
-        return next(new AppError("Database connection is not ready for transactional registration.", 503));
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
       }
-      const { event, registration } = await Event.db.transaction(async (session) => {
-        // Every reservation writes the same event document before reading occupied seats.
-        // MongoDB retries conflicting transactions against a fresh snapshot.
-        const event = await Event.findByIdAndUpdate(
-          req.params.eventId,
-          { $inc: { registrationRevision: 1 } },
-          { session, timestamps: false }
-        );
-        if (!event) {
-          throw new AppError("Event not found.", 404);
-        }
-        if (event.status !== "published") {
-          throw new AppError("This event workspace is not accepting registrations.", 400);
+
+      if (event.status !== "published") {
+        return next(new AppError("This event workspace is not accepting registrations.", 400));
+      }
+
+      const now = new Date();
+      if (event.registrationStart && new Date(event.registrationStart) > now) {
+        return next(new AppError("Registration period has not opened yet.", 400));
+      }
+      if (event.registrationEnd && new Date(event.registrationEnd) < now) {
+        return next(new AppError("Registration period has concluded.", 400));
+      }
+
+      // Capacity is reserved atomically below; full events accept waitlist entries.
+
+      // Check existing registration
+      const existing = await Registration.findOne({
+        event: event._id,
+        participant: req.user.id,
+      });
+
+      if (existing && existing.status !== "cancelled") {
+        return next(new AppError("You are already registered (or have a pending registration) for this event.", 400));
+      }
+
+      const activeTeamMembership = await Registration.findOne({
+        event: event._id,
+        "teamMembers.email": String(req.user.email || "").toLowerCase(),
+        status: { $in: ["pending", "registered", "waitlisted"] },
+      });
+      if (
+        activeTeamMembership &&
+        String(activeTeamMembership.participant) !== String(req.user.id)
+      ) {
+        return next(new AppError("You already have an active team invitation or registration for this event.", 400));
+      }
+
+      const { registrationType, teamName, teamMembers } = req.body;
+
+      // Validate Registration Formats
+      if (registrationType === "solo") {
+        if (!event.allowSolo) {
+          return next(new AppError("This event does not permit Solo registrations.", 400));
         }
 
-        const now = new Date();
-        if (event.registrationStart && event.registrationStart > now) {
-          throw new AppError("Registration period has not opened yet.", 400);
-        }
-        if (event.registrationEnd && event.registrationEnd < now) {
-          throw new AppError("Registration period has concluded.", 400);
+        const outcome = await runInEventTransaction(async (session) => {
+          const currentExisting = await Registration.findOne({
+            event: event._id,
+            participant: req.user.id,
+          }).session(session);
+
+          if (currentExisting && currentExisting.status !== "cancelled") {
+            throw new AppError(
+              "You are already registered (or have a pending registration) for this event.",
+              400
+            );
+          }
+
+          const currentTeamMembership = await Registration.findOne({
+            event: event._id,
+            "teamMembers.email": String(req.user.email || "").toLowerCase(),
+            participant: { $ne: req.user.id },
+            status: { $in: ["pending", "registered", "waitlisted"] },
+          }).session(session);
+
+          if (currentTeamMembership) {
+            throw new AppError(
+              "You already have an active team invitation or registration for this event.",
+              400
+            );
+          }
+
+          const now = new Date();
+          const queuedAhead = await Registration.exists({
+            event: event._id,
+            status: "waitlisted",
+          }).session(session);
+
+          let status;
+          let promoted = [];
+          if (queuedAhead) {
+            // A new entry cannot bypass people already waiting, even if a seat
+            // has become free before the promotion worker ran.
+            status = "waitlisted";
+          } else {
+            const reservedEvent = await reserveSeatsInSession(event._id, 1, session);
+            status = reservedEvent ? "registered" : "waitlisted";
+          }
+
+          let registration;
+          if (currentExisting) {
+            currentExisting.status = status;
+            currentExisting.registrationType = "solo";
+            currentExisting.teamName = "";
+            currentExisting.teamMembers = [];
+            currentExisting.registeredAt = now;
+            currentExisting.waitlistedAt = status === "waitlisted" ? now : null;
+            registration = await currentExisting.save({ session });
+          } else {
+            const created = await Registration.create(
+              [{
+                event: event._id,
+                participant: req.user.id,
+                registrationType: "solo",
+                status,
+                registeredAt: now,
+                waitlistedAt: status === "waitlisted" ? now : null,
+              }],
+              { session }
+            );
+            registration = created[0];
+          }
+
+          if (queuedAhead) {
+            promoted = await promoteWaitlistedInSession(event._id, session);
+            registration = await Registration.findById(registration._id).session(session);
+          }
+
+          return { registration, status: registration.status, promoted };
+        });
+
+        if (outcome.promoted.length > 0) {
+          await notifyPromotedRegistrations(outcome.promoted, event.title);
         }
 
-        const key = { event: event._id, participant: req.user.id };
-        const existing = await Registration.findOne(key).session(session);
-        if (existing && existing.status !== "cancelled") {
-          throw new AppError("You are already registered (or have a pending registration) for this event.", 400);
-        }
-        if (!isTeam && registrationType !== "solo") {
-          throw new AppError("Invalid registration type selected.", 400);
-        }
-        if (isTeam && !event.allowTeam) {
-          throw new AppError("This event does not permit Team registrations.", 400);
-        }
-        if (!isTeam && !event.allowSolo) {
-          throw new AppError("This event does not permit Solo registrations.", 400);
+        if (outcome.status === "waitlisted") {
+          await notifyRegistrationStatus(outcome.registration, event.title);
+          return res.status(201).json({
+            success: true,
+            status: "waitlisted",
+            message: "This event is full or earlier waitlist entries have priority. You have been added to the waitlist and will be notified if a seat becomes available.",
+            registration: outcome.registration,
+          });
         }
 
-        const members = isTeam ? await getTeamMembers(teamName, teamMembers, event, req.user, session) : [];
-        if (event.maxParticipants) {
-          const occupiedSeats = await getOccupiedParticipantCount(event._id, session);
-          if (occupiedSeats + (isTeam ? members.length : 1) > event.maxParticipants) {
-            throw new AppError("This event is fully booked.", 400);
+        if (
+          outcome.status === "registered" &&
+          !outcome.promoted.some(
+            (entry) => entry._id.toString() === outcome.registration._id.toString()
+          )
+        ) {
+          try {
+            await emailService.sendRegistrationConfirmationEmail(
+              req.user.email,
+              req.user.name,
+              event.title
+            );
+          } catch (mailErr) {
+            console.error("Failed to send confirmation email:", mailErr);
           }
         }
 
-        let registration;
-        const fields = {
-          registrationType,
-          status: isTeam ? "pending" : "registered",
-          teamName: isTeam ? teamName.trim() : "",
-          teamMembers: members,
-          registeredAt: now,
-        };
-        if (existing) {
-          existing.set(fields);
-          await existing.save({ session });
-          registration = existing;
-        } else if (session) {
-          const [created] = await Registration.create([{ ...key, ...fields }], { session });
-          registration = created;
-        } else {
-          registration = await Registration.create({ ...key, ...fields });
-        }
-        return { event, registration };
-      }, {
-        readPreference: "primary",
-        readConcern: { level: "snapshot" },
-        writeConcern: { w: "majority" },
-      });
-
-      if (!isTeam) {
-        try {
-          await emailService.sendRegistrationConfirmationEmail(req.user.email, req.user.name, event.title);
-        } catch (mailErr) {
-          console.error("Failed to send confirmation email:", mailErr);
-        }
         return res.status(201).json({
           success: true,
-          message: "Registered successfully as a Solo competitor!",
+          status: "registered",
+          message: outcome.promoted.some(
+            (entry) => entry._id.toString() === outcome.registration._id.toString()
+          )
+            ? "A seat became available and your waitlist entry has been promoted. Your registration is confirmed."
+            : "Registered successfully as a Solo competitor!",
+          registration: outcome.registration,
+        });
+      }
+
+      if (registrationType === "team") {
+        if (!event.allowTeam) {
+          return next(new AppError("This event does not permit Team registrations.", 400));
+        }
+
+        if (typeof teamName !== "string" || !teamName.trim()) {
+          return next(new AppError("Team name is required for team registration.", 400));
+        }
+
+        if (!teamMembers || !Array.isArray(teamMembers) || teamMembers.length === 0) {
+          return next(new AppError("Please add team members for team registration.", 400));
+        }
+
+        // Team size check (Leader + Teammates)
+        const totalTeamSize = teamMembers.length + 1; // Count leader
+        if (totalTeamSize < event.minTeamSize || totalTeamSize > event.maxTeamSize) {
+          return next(
+            new AppError(
+              `Invalid team size. Must be between ${event.minTeamSize} and ${event.maxTeamSize} members.`,
+              400
+            )
+          );
+        }
+
+        // Format members schema
+        // Leader is accepted automatically
+        const formattedMembers = [
+          {
+            name: req.user.name,
+            email: req.user.email,
+            status: "accepted",
+            user: req.user.id
+          }
+        ];
+
+        // Add other pending teammates and prevent duplicate active event memberships.
+        const invitedEmails = new Set([req.user.email.toLowerCase()]);
+        for (const member of teamMembers) {
+          if (
+            !member ||
+            typeof member.name !== "string" ||
+            !member.name.trim() ||
+            typeof member.email !== "string" ||
+            !member.email.trim()
+          ) {
+            return next(new AppError("Invalid team member details. Name and Email are required.", 400));
+          }
+
+          const normalizedEmail = String(member.email).trim().toLowerCase();
+          if (invitedEmails.has(normalizedEmail)) {
+            return next(new AppError("Each team member must have a unique email address.", 400));
+          }
+          invitedEmails.add(normalizedEmail);
+
+          // Check if user already exists in DB.
+          const dbUser = await User.findOne({ email: normalizedEmail });
+          const activeMembership = await Registration.findOne({
+            event: event._id,
+            status: { $in: ["pending", "registered", "waitlisted"] },
+            $or: [
+              { "teamMembers.email": normalizedEmail },
+              ...(dbUser ? [{ participant: dbUser._id }] : []),
+            ],
+          });
+
+          if (activeMembership) {
+            return next(
+              new AppError(
+                "A team member already has an active registration or invitation for this event.",
+                400
+              )
+            );
+          }
+
+          formattedMembers.push({
+            name: member.name.trim(),
+            email: normalizedEmail,
+            status: "pending",
+            user: dbUser ? dbUser._id : null
+          });
+        }
+
+        const registration = await runInEventTransaction(async (session) => {
+          // Serialize invite membership checks with participant registration changes.
+          await Event.updateOne(
+            { _id: event._id },
+            { $inc: { registrationRevision: 1 } },
+            { session }
+          );
+
+          const currentExisting = await Registration.findOne({
+            event: event._id,
+            participant: req.user.id,
+          }).session(session);
+
+          if (currentExisting && currentExisting.status !== "cancelled") {
+            throw new AppError(
+              "You are already registered (or have a pending registration) for this event.",
+              400
+            );
+          }
+
+          const currentLeaderMembership = await Registration.findOne({
+            event: event._id,
+            "teamMembers.email": req.user.email.toLowerCase(),
+            participant: { $ne: req.user.id },
+            status: { $in: ["pending", "registered", "waitlisted"] },
+          }).session(session);
+
+          if (currentLeaderMembership) {
+            throw new AppError(
+              "You already have an active team invitation or registration for this event.",
+              400
+            );
+          }
+
+          for (const teammate of formattedMembers.slice(1)) {
+            const normalizedEmail = teammate.email.toLowerCase();
+            const dbUser = await User.findOne({ email: normalizedEmail }).session(session);
+            if (dbUser) teammate.user = dbUser._id;
+
+            const activeMembership = await Registration.findOne({
+              event: event._id,
+              status: { $in: ["pending", "registered", "waitlisted"] },
+              $or: [
+                { "teamMembers.email": normalizedEmail },
+                ...(dbUser ? [{ participant: dbUser._id }] : []),
+              ],
+            }).session(session);
+
+            if (activeMembership) {
+              throw new AppError(
+                "A team member already has an active registration or invitation for this event.",
+                400
+              );
+            }
+          }
+
+          if (currentExisting) {
+            currentExisting.status = "pending";
+            currentExisting.registrationType = "team";
+            currentExisting.teamName = teamName.trim();
+            currentExisting.teamMembers = formattedMembers;
+            currentExisting.registeredAt = new Date();
+            currentExisting.waitlistedAt = null;
+            return currentExisting.save({ session });
+          }
+
+          const created = await Registration.create(
+            [{
+              event: event._id,
+              participant: req.user.id,
+              registrationType: "team",
+              teamName: teamName.trim(),
+              teamMembers: formattedMembers,
+              status: "pending",
+              waitlistedAt: null,
+            }],
+            { session }
+          );
+          return created[0];
+        });
+
+        // Dispatch invitation emails to teammates
+        const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+        for (const member of registration.teamMembers) {
+          if (member.status === "pending") {
+            const acceptUrl = `${req.protocol}://${req.get("host")}/api/registrations/invitation/${registration._id}/respond?email=${encodeURIComponent(member.email)}&action=accept`;
+            const declineUrl = `${req.protocol}://${req.get("host")}/api/registrations/invitation/${registration._id}/respond?email=${encodeURIComponent(member.email)}&action=decline`;
+
+            try {
+              await emailService.sendTeamInvitationEmail(
+                member.email,
+                member.name,
+                req.user.name,
+                event.title,
+                acceptUrl,
+                declineUrl
+              );
+            } catch (mailErr) {
+              console.error(
+                `Failed to send team invitation email for registration ${registration._id}:`,
+                mailErr?.message || mailErr
+              );
+            }
+          }
+        }
+
+        return res.status(201).json({
+          success: true,
+          message: "Team registration pending. Invitations have been sent; when all teammates accept, the full team will be confirmed if capacity is available or added to the waitlist as one entry.",
           registration,
         });
       }
 
-      // Notify only after commit, since the transaction callback can be retried.
-      for (const member of registration.teamMembers || []) {
-        if (member.status === "pending") {
-          const invitationUrl = `${req.protocol}://${req.get("host")}/api/registrations/invitation/${registration._id}/respond?email=${encodeURIComponent(member.email)}`;
-          try {
-            await emailService.sendTeamInvitationEmail(
-              member.email,
-              member.name,
-              req.user.name,
-              event.title,
-              `${invitationUrl}&action=accept`,
-              `${invitationUrl}&action=decline`
-            );
-          } catch (mailErr) {
-            console.error(
-              `Failed to send team invitation email for registration ${registration._id}:`,
-              mailErr?.message || mailErr
-            );
-          }
-        }
-      }
-
-      return res.status(201).json({
-        success: true,
-        message: "Team registration pending. Invitations sent to all teammates.",
-        registration,
-      });
+      return next(new AppError("Invalid registration type selected.", 400));
     } catch (err) {
       if (err.code === 11000) {
         return next(new AppError("You are already registered for this event.", 400));
@@ -205,119 +459,195 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
       return res.redirect(`${clientUrl}/invitation-response?status=error&message=Invalid parameters.`);
     }
 
-    const { registration, member, error } = await Registration.db.transaction(async (session) => {
-      const registration = await Registration.findById(regId)
-        .session(session)
-        .populate({ path: "event", ordered: true })
-        .populate("participant", "name email");
+    const registration = await Registration.findById(regId)
+      .populate("event")
+      .populate("participant", "name email");
 
-      if (!registration) {
-        return { error: "Invitation not found." };
-      }
-      if (registration.status === "cancelled") {
-        return { error: "This team registration has been cancelled." };
-      }
+    if (!registration) {
+      return res.redirect(`${clientUrl}/invitation-response?status=error&message=Invitation not found.`);
+    }
 
-      const member = registration.teamMembers.find(
-        (member) => member.email.toLowerCase() === email.toLowerCase()
+    if (registration.status === "cancelled") {
+      return res.redirect(`${clientUrl}/invitation-response?status=error&message=This team registration has been cancelled.`);
+    }
+
+    const member = registration.teamMembers.find(
+      (m) => m.email.toLowerCase() === email.toLowerCase()
+    );
+
+    if (!member) {
+      return res.redirect(`${clientUrl}/invitation-response?status=error&message=You are not part of this team invite.`);
+    }
+
+    if (member.status !== "pending") {
+      return res.redirect(
+        `${clientUrl}/invitation-response?status=error&message=You have already ${member.status} this invitation.`
       );
-      if (!member) {
-        return { error: "You are not part of this team invite." };
-      }
-      if (member.status !== "pending") {
-        return { error: `You have already ${member.status} this invitation.` };
-      }
-      if (registration.status !== "pending") {
-        return { error: "This team registration has no pending invitations." };
-      }
-
-      // A write conflict with cancellation or re-registration retries the invitation
-      // against the current record, so stale acceptance cannot restore released seats.
-      if (action === "accept") {
-        member.status = "accepted";
-        const user = await User.findOne({ email: email.toLowerCase() }).select("_id").session(session);
-        if (user) {
-          member.user = user._id;
-        }
-        if (registration.teamMembers.every((member) => member.status === "accepted")) {
-          registration.status = "registered";
-        }
-      } else {
-        member.status = "declined";
-        registration.status = "cancelled";
-      }
-
-      await registration.save({ session });
-      return { registration, member };
-    });
-    if (error) {
-      return res.redirect(`${clientUrl}/invitation-response?status=error&message=${encodeURIComponent(error)}`);
     }
 
     const event = registration.event;
+
     if (action === "accept") {
-      if (registration.status === "registered") {
-        for (const member of registration.teamMembers) {
-          try {
-            await emailService.sendRegistrationConfirmationEmail(member.email, member.name, event.title, registration.teamName);
-          } catch (mailErr) {
-            console.error("Failed to send confirmation email:", mailErr);
+      const outcome = await runInEventTransaction(async (session) => {
+        const current = await Registration.findById(regId).session(session);
+        if (!current || current.status === "cancelled") {
+          return { error: "This team registration has been cancelled." };
+        }
+
+        const currentMember = current.teamMembers.find(
+          (entry) => entry.email.toLowerCase() === email.toLowerCase()
+        );
+        if (!currentMember || currentMember.status !== "pending") {
+          return { error: "You have already responded to this invitation." };
+        }
+
+        currentMember.status = "accepted";
+        const dbUser = await User.findOne({ email: email.toLowerCase() }).session(session);
+        if (dbUser) {
+          currentMember.user = dbUser._id;
+        }
+
+        const allAccepted = current.teamMembers.every(
+          (entry) => entry.status === "accepted"
+        );
+        let promoted = [];
+
+        if (allAccepted) {
+          const now = new Date();
+          const queuedAhead = await Registration.exists({
+            event: current.event,
+            status: "waitlisted",
+          }).session(session);
+
+          if (queuedAhead) {
+            // Preserve FIFO order: complete teams join behind existing waitlist entries.
+            current.status = "waitlisted";
+            current.waitlistedAt = now;
+            await current.save({ session });
+            promoted = await promoteWaitlistedInSession(current.event, session);
+          } else {
+            const reservation = await reserveSeatsInSession(
+              current.event,
+              getRegistrationSeatCount(current),
+              session
+            );
+            current.status = reservation ? "registered" : "waitlisted";
+            current.registeredAt = now;
+            current.waitlistedAt = reservation ? null : now;
+            await current.save({ session });
+          }
+        } else {
+          await current.save({ session });
+        }
+
+        const latest = await Registration.findById(current._id).session(session);
+        return {
+          registration: latest,
+          allAccepted,
+          promoted,
+        };
+      });
+
+      if (outcome.error) {
+        return res.redirect(
+          `${clientUrl}/invitation-response?status=error&message=${encodeURIComponent(outcome.error)}`
+        );
+      }
+
+      const finalRegistration = outcome.registration;
+      if (outcome.promoted.length > 0) {
+        await notifyPromotedRegistrations(outcome.promoted, event.title);
+      }
+
+      if (outcome.allAccepted && finalRegistration.status === "registered") {
+        const currentTeamWasPromoted = outcome.promoted.some(
+          (entry) => entry._id.toString() === finalRegistration._id.toString()
+        );
+
+        if (!currentTeamWasPromoted) {
+          for (const teamMember of finalRegistration.teamMembers) {
+            try {
+              await emailService.sendRegistrationConfirmationEmail(
+                teamMember.email,
+                teamMember.name,
+                event.title,
+                finalRegistration.teamName
+              );
+            } catch (mailErr) {
+              console.error("Failed to send confirmation email:", mailErr);
+            }
           }
         }
+      } else if (outcome.allAccepted && finalRegistration.status === "waitlisted") {
+        await notifyRegistrationStatus(finalRegistration, event.title);
       }
+
+      const responseStatus =
+        outcome.allAccepted && finalRegistration.status === "waitlisted"
+          ? "waitlisted"
+          : outcome.allAccepted && finalRegistration.status === "registered"
+            ? "confirmed"
+            : "accepted";
+
       return res.redirect(
-        `${clientUrl}/invitation-response?status=accepted&eventTitle=${encodeURIComponent(event.title)}`
+        `${clientUrl}/invitation-response?status=${responseStatus}&eventTitle=${encodeURIComponent(event.title)}`
       );
     }
 
-    // Revoke real-time socket authorization for all affected account-linked members
-    try {
-      const {
-        revokeRegistrationAccessForRecord,
-        revokeRegistrationAccess,
-      } = require("../socket");
-      if (typeof revokeRegistrationAccessForRecord === "function") {
-        await revokeRegistrationAccessForRecord(registration);
-      } else if (typeof revokeRegistrationAccess === "function") {
-        revokeRegistrationAccess(registration.event, registration.participant);
-        if (member.user) {
-          revokeRegistrationAccess(registration.event, member.user);
+    if (action === "decline") {
+      member.status = "declined";
+      registration.status = "cancelled";
+      await registration.save();
+
+      // Revoke real-time socket authorization for all affected account-linked members
+      try {
+        const {
+          revokeRegistrationAccessForRecord,
+          revokeRegistrationAccess,
+        } = require("../socket");
+        if (typeof revokeRegistrationAccessForRecord === "function") {
+          await revokeRegistrationAccessForRecord(registration);
+        } else if (typeof revokeRegistrationAccess === "function") {
+          revokeRegistrationAccess(registration.event, registration.participant);
+          if (member.user) {
+            revokeRegistrationAccess(registration.event, member.user);
+          }
         }
+      } catch (revErr) {
+        console.error("Socket revocation error on decline:", revErr);
       }
-    } catch (revErr) {
-      console.error("Socket revocation error on decline:", revErr);
-    }
 
-    // Notify Leader
-    try {
-      await emailService.sendDeclineNotificationEmail(
-        registration.participant.email,
-        registration.participant.name,
-        member.name,
-        event.title
-      );
-    } catch (mailErr) {
-      console.error("Failed to notify leader:", mailErr);
-    }
-
-    // Notify Organizer
-    const eventOrganizer = await User.findById(event.organizer);
-    if (eventOrganizer) {
+      // Notify Leader
       try {
         await emailService.sendDeclineNotificationEmail(
-          eventOrganizer.email,
-          eventOrganizer.name,
+          registration.participant.email,
+          registration.participant.name,
           member.name,
           event.title
         );
       } catch (mailErr) {
-        console.error("Failed to notify organizer:", mailErr);
+        console.error("Failed to notify leader:", mailErr);
       }
-    }
 
-    return res.redirect(
-      `${clientUrl}/invitation-response?status=declined&eventTitle=${encodeURIComponent(event.title)}`
-    );
+      // Notify Organizer
+      const eventOrganizer = await User.findById(event.organizer);
+      if (eventOrganizer) {
+        try {
+          await emailService.sendDeclineNotificationEmail(
+            eventOrganizer.email,
+            eventOrganizer.name,
+            member.name,
+            event.title
+          );
+        } catch (mailErr) {
+          console.error("Failed to notify organizer:", mailErr);
+        }
+      }
+
+      return res.redirect(
+        `${clientUrl}/invitation-response?status=declined&eventTitle=${encodeURIComponent(event.title)}`
+      );
+    }
   } catch (err) {
     next(err);
   }
@@ -362,17 +692,43 @@ router.delete(
   authorize("participant"),
   async (req, res, next) => {
     try {
-      const registration = await Registration.findOne({
-        event: req.params.eventId,
-        participant: req.user.id,
+      const outcome = await runInEventTransaction(async (session) => {
+        const registration = await Registration.findOne({
+          event: req.params.eventId,
+          participant: req.user.id,
+        }).session(session);
+
+        if (!registration) {
+          throw new AppError("No registration found for this event.", 404);
+        }
+
+        const wasRegistered = registration.status === "registered";
+        if (wasRegistered) {
+          await releaseSeatsInSession(
+            registration.event,
+            getRegistrationSeatCount(registration),
+            session
+          );
+        }
+
+        registration.status = "cancelled";
+        registration.waitlistedAt = null;
+        await registration.save({ session });
+
+        const promoted = wasRegistered
+          ? await promoteWaitlistedInSession(registration.event, session)
+          : [];
+
+        return { registration, promoted };
       });
 
-      if (!registration) {
-        return next(new AppError("No registration found for this event.", 404));
+      if (outcome.promoted.length > 0) {
+        const cancelledEvent = await Event.findById(req.params.eventId).select("title");
+        await notifyPromotedRegistrations(
+          outcome.promoted,
+          cancelledEvent?.title || "the event"
+        );
       }
-
-      registration.status = "cancelled";
-      await registration.save();
 
       // Revoke real-time socket authorization for all affected account-linked members
       try {
@@ -381,13 +737,13 @@ router.delete(
           revokeRegistrationAccess,
         } = require("../socket");
         if (typeof revokeRegistrationAccessForRecord === "function") {
-          await revokeRegistrationAccessForRecord(registration);
+          await revokeRegistrationAccessForRecord(outcome.registration);
         } else if (typeof revokeRegistrationAccess === "function") {
-          revokeRegistrationAccess(registration.event, req.user.id);
-          if (Array.isArray(registration.teamMembers)) {
-            for (const m of registration.teamMembers) {
+          revokeRegistrationAccess(outcome.registration.event, req.user.id);
+          if (Array.isArray(outcome.registration.teamMembers)) {
+            for (const m of outcome.registration.teamMembers) {
               if (m.user) {
-                revokeRegistrationAccess(registration.event, m.user);
+                revokeRegistrationAccess(outcome.registration.event, m.user);
               }
             }
           }
@@ -399,6 +755,48 @@ router.delete(
       res.status(200).json({
         success: true,
         message: "Registration cancelled successfully.",
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+// @route   GET /api/registrations/event/:eventId/waitlist
+// @desc    Get the FIFO waitlist for an event (Organizer only)
+router.get(
+  "/event/:eventId/waitlist",
+  protect,
+  authorize("organizer", "admin"),
+  async (req, res, next) => {
+    try {
+      const event = await Event.findById(req.params.eventId);
+      if (!event) {
+        return next(new AppError("Event not found.", 404));
+      }
+
+      if (
+        req.user.role !== "admin" &&
+        event.organizer.toString() !== req.user._id.toString()
+      ) {
+        return next(new AppError("Not authorized to view the waitlist for this event.", 403));
+      }
+
+      const waitlist = await Registration.find({
+        event: event._id,
+        status: "waitlisted",
+      })
+        .populate("participant", "name email phone avatar")
+        .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 });
+
+      res.status(200).json({
+        success: true,
+        count: waitlist.length,
+        waitlist: waitlist.map((registration, index) => ({
+          ...registration.toObject(),
+          queuePosition: index + 1,
+          seatsRequired: getRegistrationSeatCount(registration),
+        })),
       });
     } catch (err) {
       next(err);
@@ -461,13 +859,14 @@ router.get(
           { participant: req.user.id },
           { "teamMembers.email": req.user.email }
         ],
-        status: { $in: ["pending", "registered"] },
+        status: { $in: ["pending", "registered", "waitlisted"] },
       });
 
       res.status(200).json({
         success: true,
         isRegistered: !!registration && registration.status === "registered",
         isPending: !!registration && registration.status === "pending",
+        isWaitlisted: !!registration && registration.status === "waitlisted",
         registration: registration || null,
       });
     } catch (err) {
