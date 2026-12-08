@@ -12,6 +12,7 @@ const emailService = require("../utils/emailService");
 const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
 
 const NEARBY_RESULTS_LIMIT = 100;
+const PUBLIC_DISCOVERY_STATUSES = new Set(["published", "ongoing", "completed"]);
 
 async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
   for (const registration of registrations) {
@@ -160,15 +161,27 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
 });
 
 // @route   GET /api/events
-// @desc    Retrieve all public published events (Guest & Public access)
+// @desc    Retrieve public events by status (Guest & Public access)
 router.get("/", async (req, res, next) => {
   try {
-    const { category, search } = req.query;
+    const { category, search, status } = req.query;
     const page = parseInt(req.query.page, 10) || 1;
     const limit = parseInt(req.query.limit, 10) || 10;
     const skip = (page - 1) * limit;
 
-    const query = { status: "published", visibility: "public" };
+    if (status !== undefined && typeof status !== "string") {
+      return next(new AppError("Status must be a string.", 400));
+    }
+
+    const normalizedStatus = status?.toLowerCase();
+    if (normalizedStatus && normalizedStatus !== "all" && !PUBLIC_DISCOVERY_STATUSES.has(normalizedStatus)) {
+      return next(new AppError("Invalid status. Must be published, ongoing, or completed.", 400));
+    }
+
+    const query = {
+      status: normalizedStatus && normalizedStatus !== "all" ? normalizedStatus : "published",
+      visibility: "public",
+    };
 
     if (category && category !== "all") {
       query.category = category;
