@@ -372,7 +372,6 @@ describe("ScreeningQueue lease recovery", () => {
     assert.equal(records[0].screeningLeaseToken, undefined);
   });
 
- fix/document-extraction-screening-failure
   test("does not call AI when PDF extraction fails", async () => {
     const extractionError = "PDF text extraction failed: corrupted document";
     records = [createSubmission({ fileName: "submission.pdf" })];
@@ -522,8 +521,22 @@ describe("ScreeningQueue lease recovery", () => {
     });
 
   test("does not complete screening when AI evaluation response is invalid", async () => {
-    records = [createSubmission()];
+    records = [createSubmission({ fileName: "submission.pdf" })];
     aiCalls = 0;
+
+    const queue = new ScreeningQueue({
+      autoStart: false,
+      autoDrain: false,
+      extractText: async () => ({
+        success: true,
+        text: "A valid project proposal with meaningful content.",
+        error: null,
+      }),
+      leaseDurationMs: 1000,
+      heartbeatIntervalMs: 250,
+      retryBaseDelayMs: 60000,
+      maxAttempts: 3,
+    });
 
     aiService.evaluateSubmission = async () => {
       aiCalls += 1;
@@ -531,15 +544,6 @@ describe("ScreeningQueue lease recovery", () => {
         "Invalid AI evaluation response: overallScore must be between 1 and 10"
       );
     };
-
-    const queue = new ScreeningQueue({
-      autoStart: false,
-      autoDrain: false,
-      leaseDurationMs: 1000,
-      heartbeatIntervalMs: 250,
-      retryBaseDelayMs: 60000,
-      maxAttempts: 3,
-    });
 
     await queue.processNext();
 
