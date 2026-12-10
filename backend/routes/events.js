@@ -296,10 +296,11 @@ router.get("/nearby", async (req, res, next) => {
       return next(new AppError("Invalid radius. Must be a positive number.", 400));
     }
 
-    const { category, status } = req.query;
+    const { category, status, search } = req.query;
     if ((category !== undefined && typeof category !== "string") ||
-        (status !== undefined && typeof status !== "string")) {
-      return next(new AppError("Category and status must be strings.", 400));
+        (status !== undefined && typeof status !== "string") ||
+        (search !== undefined && typeof search !== "string")) {
+      return next(new AppError("Category, status, and search must be strings.", 400));
     }
 
     const query = {
@@ -309,6 +310,9 @@ router.get("/nearby", async (req, res, next) => {
 
     if (category && category !== "All") {
       query.category = { $eq: category.toLowerCase() };
+    }
+    if (search) {
+      query.title = { $regex: search, $options: "i" };
     }
 
     if (!hasLat) {
