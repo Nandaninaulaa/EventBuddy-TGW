@@ -188,8 +188,11 @@ describe("Public event discovery status filter", () => {
       filters.push(query);
       return builder;
     });
-    t.mock.method(Event, "countDocuments", async () => 0);
-    return { filters, find };
+    const countDocuments = t.mock.method(Event, "countDocuments", async (query) => {
+      filters.push(query);
+      return 0;
+    });
+    return { filters, find, countDocuments };
   }
 
   test("filters public discovery by supported status, defaulting to published", async (t) => {
@@ -209,7 +212,7 @@ describe("Public event discovery status filter", () => {
   });
 
   test("rejects non-public discovery statuses and malformed filters", async (t) => {
-    const { find } = mockEventQueries(t);
+    const { find, countDocuments } = mockEventQueries(t);
 
     for (const status of ["draft", "cancelled", ["published"]]) {
       const result = await invokeList({ status });
@@ -217,16 +220,21 @@ describe("Public event discovery status filter", () => {
     }
 
     assert.strictEqual(find.mock.callCount(), 0);
+    assert.strictEqual(countDocuments.mock.callCount(), 0);
   });
 
   test("validates category filters and escapes search patterns", async (t) => {
-    const { filters, find } = mockEventQueries(t);
+    const { filters, find, countDocuments } = mockEventQueries(t);
     const result = await invokeList({ category: "hackathon", search: "AI.*" });
 
     assert.strictEqual(result.status, 200);
-    assert.strictEqual(filters.at(-1).category, "hackathon");
-    assert.strictEqual(filters.at(-1).title.$regex, "AI\\.\\*");
-    assert.strictEqual(filters.at(-1).title.$options, "i");
+    const expectedFilter = {
+      status: "published",
+      visibility: "public",
+      category: { $eq: "hackathon" },
+      title: /AI\.\*/i,
+    };
+    assert.deepStrictEqual(filters, [expectedFilter, expectedFilter]);
 
     for (const query of [
       { category: ["hackathon"] },
@@ -240,5 +248,6 @@ describe("Public event discovery status filter", () => {
     }
 
     assert.strictEqual(find.mock.callCount(), 1);
+    assert.strictEqual(countDocuments.mock.callCount(), 1);
   });
 });

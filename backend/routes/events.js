@@ -201,11 +201,11 @@ router.get("/", async (req, res, next) => {
     };
 
     if (category && category !== "all") {
-      query.category = category;
+      query.category = { $eq: category };
     }
 
     if (search) {
-      query.title = { $regex: escapeRegex(search), $options: "i" };
+      query.title = new RegExp(escapeRegex(search), "i");
     }
 
     const totalCount = await Event.countDocuments(query);
