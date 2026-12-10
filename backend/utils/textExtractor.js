@@ -69,7 +69,12 @@ async function extractText(buffer, originalName) {
       await fs.promises.writeFile(tempFilePath, buffer);
 
       const extracted = await officeParser.parseOffice(tempFilePath);
-      const text = typeof extracted === "string" ? extracted : "";
+      const text =
+        typeof extracted === "string"
+          ? extracted
+          : typeof extracted?.toText === "function"
+            ? extracted.toText()
+            : "";
 
       if (!text.trim()) {
         return {
