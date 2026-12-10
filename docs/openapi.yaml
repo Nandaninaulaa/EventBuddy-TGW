@@ -3481,6 +3481,185 @@
         ]
       }
     },
+    "/registrations/event/{eventId}/waitlist": {
+      "get": {
+        "summary": "List the FIFO waitlist for an event",
+        "description": "Requires a verified administrator or the verified organizer who owns the event. Entries are ordered by waitlist timestamp, then registration timestamp, then registration ID.",
+        "tags": [
+          "event"
+        ],
+        "responses": {
+          "200": {
+            "description": "Returns the waitlist and total number of waitlisted registrations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "count",
+                    "waitlist"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "waitlist": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "queuePosition",
+                          "seatsRequired"
+                        ],
+                        "properties": {
+                          "_id": {
+                            "type": "string"
+                          },
+                          "event": {
+                            "type": "string"
+                          },
+                          "participant": {
+                            "type": "object",
+                            "nullable": true,
+                            "properties": {
+                              "_id": {
+                                "type": "string"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "email": {
+                                "type": "string"
+                              },
+                              "phone": {
+                                "type": "string"
+                              },
+                              "avatar": {
+                                "type": "string"
+                              }
+                            }
+                          },
+                          "registrationType": {
+                            "type": "string",
+                            "enum": [
+                              "solo",
+                              "team"
+                            ]
+                          },
+                          "teamName": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string",
+                            "enum": [
+                              "waitlisted"
+                            ]
+                          },
+                          "registeredAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "waitlistedAt": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true
+                          },
+                          "queuePosition": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "One-based position in the FIFO waitlist."
+                          },
+                          "seatsRequired": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Number of participant seats required by the registration."
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid event ID.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication is missing or invalid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Account is unverified, the role is not permitted, or the organizer does not own the event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Event not found.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-fA-F]{24}$"
+            },
+            "description": "MongoDB event ID."
+          }
+        ]
+      }
+    },
     "/registrations/event/{eventId}": {
       "post": {
         "summary": "Register for an event",
