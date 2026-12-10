@@ -218,4 +218,27 @@ describe("Public event discovery status filter", () => {
 
     assert.strictEqual(find.mock.callCount(), 0);
   });
+
+  test("validates category filters and escapes search patterns", async (t) => {
+    const { filters, find } = mockEventQueries(t);
+    const result = await invokeList({ category: "hackathon", search: "AI.*" });
+
+    assert.strictEqual(result.status, 200);
+    assert.strictEqual(filters.at(-1).category, "hackathon");
+    assert.strictEqual(filters.at(-1).title.$regex, "AI\\.\\*");
+    assert.strictEqual(filters.at(-1).title.$options, "i");
+
+    for (const query of [
+      { category: ["hackathon"] },
+      { category: { $ne: "other" } },
+      { category: "$ne" },
+      { search: ["AI"] },
+      { search: { $ne: "" } },
+    ]) {
+      const invalid = await invokeList(query);
+      assert.strictEqual(invalid.error?.statusCode, 400);
+    }
+
+    assert.strictEqual(find.mock.callCount(), 1);
+  });
 });

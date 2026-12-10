@@ -13,6 +13,11 @@ const { promoteWaitlistedRegistrations } = require("../utils/waitlistService");
 
 const NEARBY_RESULTS_LIMIT = 100;
 const PUBLIC_DISCOVERY_STATUSES = new Set(["published", "ongoing", "completed"]);
+const PUBLIC_DISCOVERY_CATEGORIES = new Set(Event.schema.path("category").enumValues);
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 async function notifyPromotedWaitlistRegistrations(registrations, eventTitle) {
   for (const registration of registrations) {
@@ -173,9 +178,21 @@ router.get("/", async (req, res, next) => {
       return next(new AppError("Status must be a string.", 400));
     }
 
+    if (category !== undefined && typeof category !== "string") {
+      return next(new AppError("Category must be a string.", 400));
+    }
+
+    if (search !== undefined && typeof search !== "string") {
+      return next(new AppError("Search must be a string.", 400));
+    }
+
     const normalizedStatus = status?.toLowerCase();
     if (normalizedStatus && normalizedStatus !== "all" && !PUBLIC_DISCOVERY_STATUSES.has(normalizedStatus)) {
       return next(new AppError("Invalid status. Must be published, ongoing, or completed.", 400));
+    }
+
+    if (category && category !== "all" && !PUBLIC_DISCOVERY_CATEGORIES.has(category)) {
+      return next(new AppError("Invalid category.", 400));
     }
 
     const query = {
@@ -188,7 +205,7 @@ router.get("/", async (req, res, next) => {
     }
 
     if (search) {
-      query.title = { $regex: search, $options: "i" };
+      query.title = { $regex: escapeRegex(search), $options: "i" };
     }
 
     const totalCount = await Event.countDocuments(query);
