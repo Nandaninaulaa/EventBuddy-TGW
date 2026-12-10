@@ -211,4 +211,48 @@ describe("Event registration capacity", { skip: !mongoUri && "Set TEST_MONGO_URI
     const updatedEvent = await Event.findById(event._id);
     assert.equal(updatedEvent.registeredParticipantCount, 2);
   });
+
+  test("cancelling a registered solo registration decreases occupied seats and promotes waitlisted participant", async () => {
+    const event = await createEvent(1);
+    const first = await request(event, participants[0]);
+    assert.equal(first.status, 201);
+    assert.equal(first.body.registration.status, "registered");
+    assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
+
+    const second = await request(event, participants[1]);
+    assert.equal(second.status, 201);
+    assert.equal(second.body.registration.status, "waitlisted");
+
+    // Cancel first registered solo -> promotes second from waitlisted to registered
+    assert.equal((await request(event, participants[0], { method: "DELETE" })).status, 200);
+    assert.equal((await Registration.findById(first.body.registration._id)).status, "cancelled");
+    assert.equal((await Registration.findById(second.body.registration._id)).status, "registered");
+    assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
+
+    // Cancel remaining solo with empty waitlist -> occupied seats drop to 0
+    assert.equal((await request(event, participants[1], { method: "DELETE" })).status, 200);
+    assert.equal((await Registration.findById(second.body.registration._id)).status, "cancelled");
+    assert.equal((await Event.findById(event._id)).registeredParticipantCount, 0);
+  });
+
+  test("cancelling a confirmed team registration releases all team seats and promotes waitlisted participant", async () => {
+    const event = await createEvent(2);
+    const pending = await request(event, participants[0], { payload: teamFor(5) });
+    assert.equal(pending.status, 201);
+    const teamRegId = pending.body.registration._id;
+
+    assert.equal(await respondToInvitation(teamRegId, "accept", "teammate-5@example.test"), "confirmed");
+    assert.equal((await Registration.findById(teamRegId)).status, "registered");
+    assert.equal((await Event.findById(event._id)).registeredParticipantCount, 2);
+
+    const soloOverflow = await request(event, participants[1]);
+    assert.equal(soloOverflow.status, 201);
+    assert.equal(soloOverflow.body.registration.status, "waitlisted");
+
+    // Cancel confirmed 2-person team -> releases 2 seats, promotes 1 waitlisted solo -> 1 seat occupied
+    assert.equal((await request(event, participants[0], { method: "DELETE" })).status, 200);
+    assert.equal((await Registration.findById(teamRegId)).status, "cancelled");
+    assert.equal((await Registration.findById(soloOverflow.body.registration._id)).status, "registered");
+    assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
+  });
 });
