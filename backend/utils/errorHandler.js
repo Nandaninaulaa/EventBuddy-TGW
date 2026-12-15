@@ -13,10 +13,11 @@ const errorHandler = (err, req, res, next) => {
     err = new AppError(`Invalid ${err.path}: ${err.value}`, 400);
   } else if (err.name === 'ValidationError' && err.errors) {
     // Only field paths and validator messages reach the client, no stack or internals.
-    const errors = Object.values(err.errors).map((e) => ({
-      field: e.path,
+    // Keys hold the full path (members.0.email); e.path is only the leaf name.
+    const errors = Object.entries(err.errors).map(([field, e]) => ({
+      field,
       // Nested cast failures carry type names and raw values in their message.
-      message: e.name === 'CastError' ? `Invalid ${e.path}.` : e.message
+      message: e.name === 'CastError' ? `Invalid ${field}.` : e.message
     }));
     err = new AppError(errors.map((e) => e.message).join(' '), 400, errors);
   }

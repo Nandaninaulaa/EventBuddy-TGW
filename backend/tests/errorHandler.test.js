@@ -28,6 +28,7 @@ const Thing = new mongoose.Schema({
   name: { type: String, required: [true, "Name is required."] },
   status: { type: String, enum: ["open", "closed"] },
   count: Number,
+  members: [{ email: { type: String, required: [true, "Email is required."] } }],
 });
 const ThingModel = mongoose.model("ErrorHandlerTestThing", Thing);
 
@@ -53,7 +54,7 @@ describe("errorHandler in production", () => {
   });
 
   it("maps ValidationError to 400 with sanitized field errors", async () => {
-    const err = await new ThingModel({ status: "bogus", count: "abc" }).validate().catch((e) => e);
+    const err = await new ThingModel({ status: "bogus", count: "abc", members: [{ email: "a@b.co" }, {}] }).validate().catch((e) => e);
     assert.equal(err.name, "ValidationError");
 
     const res = run(err);
@@ -63,10 +64,11 @@ describe("errorHandler in production", () => {
     assert.equal(res.body.stack, undefined);
 
     const byField = Object.fromEntries(res.body.errors.map((e) => [e.field, e.message]));
-    assert.deepEqual(Object.keys(byField).sort(), ["count", "name", "status"]);
+    assert.deepEqual(Object.keys(byField).sort(), ["count", "members.1.email", "name", "status"]);
     assert.equal(byField.name, "Name is required.");
     assert.match(byField.status, /not a valid enum value/);
     assert.equal(byField.count, "Invalid count.");
+    assert.equal(byField["members.1.email"], "Email is required.");
     for (const e of res.body.errors) {
       assert.deepEqual(Object.keys(e).sort(), ["field", "message"]);
     }
