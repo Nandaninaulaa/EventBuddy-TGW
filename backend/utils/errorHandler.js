@@ -1,7 +1,8 @@
 class AppError extends Error {
-  constructor(message, statusCode) {
+  constructor(message, statusCode, errors) {
     super(message);
     this.statusCode = statusCode;
+    if (errors) this.errors = errors;
     this.isOperational = true;
     Error.captureStackTrace(this, this.constructor);
   }
@@ -10,6 +11,14 @@ class AppError extends Error {
 const errorHandler = (err, req, res, next) => {
   if (err.name === 'CastError') {
     err = new AppError(`Invalid ${err.path}: ${err.value}`, 400);
+  } else if (err.name === 'ValidationError' && err.errors) {
+    // Only field paths and validator messages reach the client, no stack or internals.
+    const errors = Object.values(err.errors).map((e) => ({
+      field: e.path,
+      // Nested cast failures carry type names and raw values in their message.
+      message: e.name === 'CastError' ? `Invalid ${e.path}.` : e.message
+    }));
+    err = new AppError(errors.map((e) => e.message).join(' '), 400, errors);
   }
 
   err.statusCode = err.statusCode || 500;
@@ -29,7 +38,8 @@ const errorHandler = (err, req, res, next) => {
   if (err.isOperational) {
     return res.status(err.statusCode).json({
       success: false,
-      message: err.message
+      message: err.message,
+      ...(err.errors && { errors: err.errors })
     });
   }
 
