@@ -50,7 +50,8 @@ describe(
   "Concurrent team submission creation",
   { skip: !mongoUri && "Set TEST_MONGO_URI to a test MongoDB server" },
   () => {
-    const dbName = `submission_concurrency_test_${randomUUID()}`;
+    // MongoDB database names are limited to 63 characters; the UUID adds 36.
+    const dbName = `submission_race_${randomUUID()}`;
     const originalTemplate = Object.getOwnPropertyDescriptor(
       emailTemplates,
       "submissionConfirmationTemplate"
