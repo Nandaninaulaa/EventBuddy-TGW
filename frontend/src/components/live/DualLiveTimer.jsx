@@ -1,3 +1,4 @@
+import { acceptSnapshot, remainingSeconds } from "../../utils/timerSnapshot";
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -24,32 +25,34 @@ const playChime = (frequency = 880, duration = 0.5) => {
 const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
   const [roundRemaining, setRoundRemaining] = useState({ hours: 0, minutes: 0, seconds: 0, isEnded: false, totalSeconds: 0 });
-  const [isPaused, setIsPaused] = useState(false);
-  const [roundOverrideSeconds, setRoundOverrideSeconds] = useState(null);
+  const [snapshot, setSnapshot] = useState(null);
+  const eventId = event?._id;
+  const roundId = activeRound?.status === "active" ? activeRound._id : null;
+  const timer = roundId && snapshot?.roundId === roundId && snapshot.eventId === eventId
+    ? snapshot : null;
+  const isPaused = timer?.pausedAt != null;
   const [soundEnabled, setSoundEnabled] = useState(true);
   const alertedMarks = useRef(new Set());
 
-  // Socket.io sync listener
   useEffect(() => {
-    if (!socket) return;
-    const handleTimerSync = (data) => {
-      if (data.action === "pause") setIsPaused(true);
-      if (data.action === "resume") setIsPaused(false);
-      if (data.action === "extend") {
-        setRoundOverrideSeconds((prev) => (prev !== null ? prev : 0) + (data.extraMinutes || 15) * 60);
-        toast.success(`Organizer extended the round by ${data.extraMinutes} minutes!`);
-      }
-      if (data.action === "reset") {
-        setRoundOverrideSeconds(null);
-        setIsPaused(false);
-      }
+    alertedMarks.current.clear();
+    setSnapshot(null);
+    if (!socket || !eventId || !roundId) return;
+    const refresh = (data) => {
+      if (data.eventId === eventId) socket.emit("timer_subscribe", { eventId, roundId });
     };
-
-    socket.on("timer_sync", handleTimerSync);
+    const sync = (data) => setSnapshot(prev => acceptSnapshot(prev, data, eventId, roundId));
+    const disconnect = () => setSnapshot(null);
+    socket.on("timer_sync", sync);
+    socket.on("timer_refresh", refresh);
+    socket.on("disconnect", disconnect);
+    if (socket.connected) refresh({ eventId });
     return () => {
-      socket.off("timer_sync", handleTimerSync);
+      socket.off("timer_sync", sync);
+      socket.off("timer_refresh", refresh);
+      socket.off("disconnect", disconnect);
     };
-  }, [socket]);
+  }, [socket, eventId, roundId]);
 
   // Event Level Countdown
   useEffect(() => {
@@ -77,14 +80,9 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
 
   // Round Level Countdown
   useEffect(() => {
-    if (!activeRound?.deadline) return;
-
-    const interval = setInterval(() => {
-      if (isPaused) return;
-
-      const now = new Date().getTime();
-      const deadlineTime = new Date(activeRound.deadline).getTime() + (roundOverrideSeconds || 0) * 1000;
-      const diff = Math.max(0, Math.floor((deadlineTime - now) / 1000));
+    if (!timer?.deadline) return;
+    const tick = () => {
+      const diff = remainingSeconds(timer, Date.now());
 
       if (diff <= 0) {
         setRoundRemaining({ hours: 0, minutes: 0, seconds: 0, isEnded: true, totalSeconds: 0 });
@@ -95,7 +93,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
         setRoundRemaining({ hours, minutes, seconds, isEnded: false, totalSeconds: diff });
 
         // Warning alerts at 15m (900s), 5m (300s), 1m (60s)
-        if (soundEnabled) {
+        if (soundEnabled && !isPaused) {
           if (diff === 900 && !alertedMarks.current.has(900)) {
             alertedMarks.current.add(900);
             playChime(587, 0.4);
@@ -111,46 +109,20 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
           }
         }
       }
-    }, 1000);
-
+    };
+    tick();
+    if (isPaused) return;
+    const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
-  }, [activeRound?.deadline, isPaused, roundOverrideSeconds, soundEnabled]);
+  }, [timer, isPaused, soundEnabled]);
 
-  // Organizer controls
-  const handleTogglePause = () => {
-    const nextPaused = !isPaused;
-    setIsPaused(nextPaused);
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: nextPaused ? "pause" : "resume",
-      });
-    }
+  const control = (action, extraMinutes) => {
+    if (!socket?.connected || !timer) return;
+    socket.emit("timer_control", { eventId, roundId, revision: timer.revision, action, extraMinutes });
   };
-
-  const handleExtend = (extraMinutes) => {
-    setRoundOverrideSeconds((prev) => (prev !== null ? prev : 0) + extraMinutes * 60);
-    toast.success(`Extended by ${extraMinutes} mins`);
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: "extend",
-        extraMinutes,
-      });
-    }
-  };
-
-  const handleReset = () => {
-    setRoundOverrideSeconds(null);
-    setIsPaused(false);
-    toast("Round timer reset to official schedule.");
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: "reset",
-      });
-    }
-  };
+  const handleTogglePause = () => control(isPaused ? "resume" : "pause");
+  const handleExtend = minutes => control("extend", minutes);
+  const handleReset = () => control("reset");
 
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -242,10 +214,13 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <Sparkles className="h-3 w-3" /> Active Round Countdown
             </span>
             <span className="text-[10px] font-bold text-white px-2 py-0.5 rounded bg-secondary/20">
-              {activeRound?.title || "Round in Progress"}
+              {timer?.deadline ? activeRound.name : "No timer"}{isPaused && " · Paused"}
             </span>
           </div>
 
+          {!timer?.deadline ? (
+            <p className="text-center text-sm text-slate-400">Waiting for a timed round</p>
+          ) : (
           <div className="flex items-center justify-center gap-2 sm:gap-4 py-2">
             <div className="flex flex-col items-center">
               <div className="w-16 sm:w-20 h-16 sm:h-18 bg-slate-900 border border-secondary/30 rounded-2xl flex items-center justify-center text-2xl sm:text-3xl font-black text-white font-mono shadow-inner">
@@ -270,12 +245,13 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <span className="text-[9px] uppercase font-bold text-slate-500 mt-1">Secs</span>
             </div>
           </div>
+          )}
         </div>
 
       </div>
 
       {/* ORGANIZER LIVE TIMER CONTROLS */}
-      {isOrganizer && (
+      {isOrganizer && timer?.deadline && (
         <div className="bg-slate-950/80 border border-white/10 p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase tracking-wider">
             <span>Organizer Controls:</span>
