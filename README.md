@@ -193,7 +193,7 @@ Ensure your local development environment meets these minimum requirements:
 
 - **Node.js**: `v22.x` or `v24.x` (Active LTS release lines recommended)
 - **npm**: `v10.x` or later
-- **MongoDB**: Local MongoDB instance (`mongodb://127.0.0.1:27017`) or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster
+- **MongoDB**: A MongoDB **replica set**, either a local single-node replica set (`mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0`) or a free [MongoDB Atlas](https://www.mongodb.com/atlas) cluster. A standalone local MongoDB server is **not** enough, because some features use multi-document transactions (see [Step 4](#step-4-start-mongodb-as-a-single-node-replica-set)).
 - **Git**: Latest version
 
 ---
@@ -214,7 +214,7 @@ cd EventBuddy-TGW
    cd backend
    cp .env.example .env
    ```
-   *Edit `backend/.env` with your values. For local development, defaults work out-of-the-box with a local MongoDB instance. See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for details.*
+   *Edit `backend/.env` with your values. The default `MONGO_URI` (`mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0`) expects a local single-node replica set, set up in [Step 4](#step-4-start-mongodb-as-a-single-node-replica-set). If you use MongoDB Atlas, replace `MONGO_URI` with your Atlas connection string instead. See [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) for details.*
 
 2. **Frontend**:
    ```bash
@@ -236,6 +236,40 @@ npm ci
 cd ../frontend
 npm ci
 cd ..
+```
+
+### Step 4: Start MongoDB as a Single-Node Replica Set
+
+EventBuddy uses MongoDB multi-document transactions so related database changes are saved together or not at all. Transactions only work on a replica set (or a sharded cluster), so a standalone `mongod` will fail for these features:
+
+- **Event registration**: seat reservations and capacity checks
+- **Waitlist promotion**: moving waitlisted participants into freed seats
+- **Event deletion**: removing an event together with its related data
+- **Integration tests**: the transaction-backed registration tests (set `TEST_MONGO_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0`)
+
+**Option A: Local MongoDB (single-node replica set)**
+
+1. Start `mongod` with a replica set name:
+   ```bash
+   mongod --replSet rs0
+   ```
+   *If MongoDB runs as a system service, add `replication.replSetName: rs0` to your `mongod.conf` (`mongod.cfg` on Windows) and restart the service instead.*
+
+2. In a new terminal, initialize the replica set (only needed once):
+   ```bash
+   mongosh "mongodb://127.0.0.1:27017" --eval "rs.initiate()"
+   ```
+
+3. Make sure `backend/.env` uses the matching connection string (already the default in `backend/.env.example`):
+   ```env
+   MONGO_URI=mongodb://127.0.0.1:27017/EventBuddy?replicaSet=rs0
+   ```
+
+**Option B: MongoDB Atlas (managed alternative)**
+
+Atlas clusters are already replica sets, so no extra setup is needed. Set `MONGO_URI` in `backend/.env` to your Atlas connection string:
+```env
+MONGO_URI=mongodb+srv://<username>:<password>@<cluster>.mongodb.net/<dbname>?retryWrites=true&w=majority
 ```
 
 ---
@@ -320,7 +354,8 @@ node --test .github/scripts-tests/*.test.mjs
 
 ## 13. Troubleshooting
 
-- **MongoDB Connection Failure**: Ensure MongoDB is running locally (`mongod` or Docker `docker run -d -p 27017:27017 mongo`) or verify your MongoDB Atlas IP whitelist and credentials.
+- **MongoDB Connection Failure**: Ensure MongoDB is running as a replica set (see [Step 4](#step-4-start-mongodb-as-a-single-node-replica-set)) and that `MONGO_URI` includes `?replicaSet=rs0`, or verify your MongoDB Atlas IP whitelist and credentials.
+- **`Transaction numbers are only allowed on a replica set member or mongos`**: Your local MongoDB is running as a standalone server. Restart it with `--replSet rs0`, run `rs.initiate()` once, and use the `?replicaSet=rs0` connection string (see [Step 4](#step-4-start-mongodb-as-a-single-node-replica-set)).
 - **Port In Use (5000 / 5173)**: Change `PORT=5001` in `backend/.env` or adjust `VITE_BACKEND_URL` in `frontend/.env`.
 - **CORS Errors**: Verify that `CLIENT_URL` in `backend/.env` matches the URL of your frontend (typically `http://localhost:5173`).
 - **File Upload Errors**: Verify that test uploads use supported file types (PDF, PPTX for submissions; JPEG, PNG, GIF, WebP for banners) and do not exceed size limits (10 MB for documents, 5 MB for banners).
