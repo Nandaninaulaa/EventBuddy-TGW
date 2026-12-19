@@ -6,6 +6,7 @@ const Registration = require("../models/Registration");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
+const { parseAiJson, sanitizeAiMatchResult } = require("../utils/aiMatchValidation");
 
 // @route   POST /api/matching/event/:eventId
 // @desc    Create or update a team-seeking request (Participant only)
@@ -192,21 +193,26 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
         response_format: { type: "json_object" }
       });
 
-      const content = response.choices[0].message.content;
-      const cleanedJson = content.replace(/^```json\s*/i, "").replace(/```$/, "").trim();
-      const result = JSON.parse(cleanedJson);
+      // Validate model output: only candidates we supplied, valid scores, bounded text
+      const content = response?.choices?.[0]?.message?.content;
+      const seekersById = new Map(allSeekers.map(s => [s._id.toString(), s]));
+      const result = sanitizeAiMatchResult(parseAiJson(content), [...seekersById.keys()]);
 
-      // Merge AI scores with seeker data
-      const rankedSeekers = (result.rankedMatches || []).map(match => {
-        const seeker = allSeekers.find(s => s._id.toString() === match.id);
+      if (!result) {
+        return next(new AppError("AI returned an invalid matching response. Please try again.", 502));
+      }
+
+      // Merge validated AI scores with seeker data
+      const rankedSeekers = result.rankedMatches.map(match => {
+        const seeker = seekersById.get(match.id);
         return {
           ...match,
-          participant: seeker?.participant || null,
-          skills: seeker?.skills || [],
-          lookingFor: seeker?.lookingFor || [],
-          experience: seeker?.experience || "intermediate",
-          bio: seeker?.bio || "",
-          preferredTrack: seeker?.preferredTrack || ""
+          participant: seeker.participant || null,
+          skills: seeker.skills || [],
+          lookingFor: seeker.lookingFor || [],
+          experience: seeker.experience || "intermediate",
+          bio: seeker.bio || "",
+          preferredTrack: seeker.preferredTrack || ""
         };
       });
 
