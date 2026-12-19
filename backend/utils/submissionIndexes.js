@@ -1,22 +1,23 @@
 const Submission = require("../models/Submission");
 
-// Name of the previous unique index on { event: 1, participant: 1 }.
-const LEGACY_SUBMISSION_INDEX = "event_1_participant_1";
+// Previous one-submission-per-event unique indexes, replaced by round-scoped ones:
+// { event: 1, participant: 1 } and { event: 1, registration: 1 }.
+const LEGACY_SUBMISSION_INDEXES = ["event_1_participant_1", "event_1_registration_1"];
 
 const NAMESPACE_NOT_FOUND = 26;
 const INDEX_NOT_FOUND = 27;
 
 /**
- * Databases created before round-scoped submissions still have the unique
- * { event, participant } index, which would keep rejecting a participant's
- * submission for a later round. Mongoose builds new indexes but never drops
- * old ones, so drop the legacy index (if present) and ensure the round-scoped
- * unique index from the Submission schema exists.
+ * Databases created before round-scoped submissions still have unique indexes on
+ * { event, participant } and/or { event, registration }, which would keep rejecting
+ * a participant's or team's submission for a later round. Mongoose builds new indexes
+ * but never drops old ones, so drop the legacy indexes (if present) and ensure the
+ * round-scoped unique indexes from the Submission schema exist.
  *
  * Idempotent and safe to run on every startup, including from several
  * instances at once.
  */
-async function migrateSubmissionUniqueIndex(model = Submission) {
+async function migrateSubmissionUniqueIndexes(model = Submission) {
   let indexes = [];
   try {
     indexes = await model.collection.indexes();
@@ -24,18 +25,19 @@ async function migrateSubmissionUniqueIndex(model = Submission) {
     if (err?.code !== NAMESPACE_NOT_FOUND) throw err;
   }
 
-  let droppedLegacyIndex = false;
-  if (indexes.some((index) => index.name === LEGACY_SUBMISSION_INDEX)) {
+  const droppedLegacyIndexes = [];
+  for (const name of LEGACY_SUBMISSION_INDEXES) {
+    if (!indexes.some((index) => index.name === name)) continue;
     try {
-      await model.collection.dropIndex(LEGACY_SUBMISSION_INDEX);
-      droppedLegacyIndex = true;
+      await model.collection.dropIndex(name);
+      droppedLegacyIndexes.push(name);
     } catch (err) {
       if (err?.code !== INDEX_NOT_FOUND) throw err;
     }
   }
 
   await model.createIndexes();
-  return { droppedLegacyIndex };
+  return { droppedLegacyIndexes };
 }
 
-module.exports = { LEGACY_SUBMISSION_INDEX, migrateSubmissionUniqueIndex };
+module.exports = { LEGACY_SUBMISSION_INDEXES, migrateSubmissionUniqueIndexes };

@@ -148,10 +148,14 @@ router.post(
 
       // Submission cardinality: one submission per participant/team per round of an event.
       // Submissions without a round are event-level: one per participant/team per event.
+      const duplicateSubmissionMessage = roundKey
+        ? "A submission already exists for this round from this team or competitor. Please delete the existing submission to upload a new one."
+        : "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.";
       const existingSubmission = await Submission.findOne({
         event: event._id,
         round: roundKey,
         $or: [
+          ...(registration._id ? [{ registration: registration._id }] : []),
           { participant: req.user._id },
           { participant: registration.participant },
           { "teamMembers.email": req.user.email },
@@ -164,14 +168,7 @@ router.post(
       });
 
       if (existingSubmission) {
-        return next(
-          new AppError(
-            roundKey
-              ? "A submission already exists for this round from this team or competitor. Please delete the existing submission to upload a new one."
-              : "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.",
-            400
-          )
-        );
+        return next(new AppError(duplicateSubmissionMessage, 400));
       }
 
       // Upload file via storage service only after request validation succeeds
@@ -188,6 +185,7 @@ router.post(
         submission = await Submission.create({
           event: event._id,
           participant: req.user._id,
+          registration: registration._id,
           track: trackId || null,
           round: roundKey,
           teamName: submissionTeamName,
@@ -207,6 +205,10 @@ router.post(
         await storageService.delete(fileUrl).catch((delErr) => {
           console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
         });
+        if (createErr?.code === 11000) {
+          // Lost a uniqueness race for the same round (participant or registration index).
+          return next(new AppError(duplicateSubmissionMessage, 400));
+        }
         throw createErr;
       }
 

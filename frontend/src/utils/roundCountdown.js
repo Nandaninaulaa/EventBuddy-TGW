@@ -59,3 +59,14 @@ export const markRoundWarning = (marksByRound, roundId, totalSeconds) => {
   marks.add(totalSeconds);
   return true;
 };
+
+/** Return newly crossed warning marks, in countdown order. Expired rounds
+ * do not issue stale warnings. Initial samples must be used as the baseline.
+ */
+export const collectRoundWarnings = (marksByRound, roundId, previousSeconds, currentSeconds) => {
+  if (!Number.isFinite(previousSeconds) || !Number.isFinite(currentSeconds) || currentSeconds <= 0) return [];
+  return [...ROUND_WARNING_SECONDS].filter(threshold =>
+    previousSeconds > threshold && currentSeconds <= threshold &&
+    markRoundWarning(marksByRound, roundId, threshold)
+  );
+};

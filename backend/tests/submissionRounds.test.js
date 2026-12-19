@@ -8,7 +8,7 @@ const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const emailService = require("../utils/emailService");
 const emailTemplates = require("../templates/emails/emailTemplates");
-const { LEGACY_SUBMISSION_INDEX, migrateSubmissionUniqueIndex } = require("../utils/submissionIndexes");
+const { LEGACY_SUBMISSION_INDEXES, migrateSubmissionUniqueIndexes } = require("../utils/submissionIndexes");
 
 // Keep confirmation email generation and delivery outside these route tests.
 const originalConfirmation = Object.getOwnPropertyDescriptor(emailTemplates, "submissionConfirmationTemplate");
@@ -34,12 +34,13 @@ const createSubmission = submissionsRouter.stack.find(
 const eventId = "000000000000000000000001";
 const roundOne = "000000000000000000000011";
 const roundTwo = "000000000000000000000012";
+const registrationId = "000000000000000000000021";
 
 // existingRounds: round keys (round id, or null for event-level) that already have a submission.
 function mockServices(t, { existingRounds = [], registration, createError } = {}) {
   t.mock.method(Event, "findById", async () => ({ _id: eventId, status: "published", title: "Multi-round Event" }));
   t.mock.method(Registration, "findOne", async () =>
-    registration || { participant: "participant", registrationType: "individual" });
+    registration || { _id: registrationId, participant: "participant", registrationType: "individual" });
   t.mock.method(screeningQueue, "enqueue", () => {});
   t.mock.method(Round, "findOne", (filter) => ({
     lean: async () =>
@@ -131,6 +132,7 @@ describe("Round-scoped submission duplicate detection (#186)", () => {
 
   test("team duplicate detection is scoped to the same round", async (t) => {
     const registration = {
+      _id: registrationId,
       participant: "team-leader",
       registrationType: "team",
       teamName: "Builders",
@@ -149,6 +151,7 @@ describe("Round-scoped submission duplicate detection (#186)", () => {
     const filter = findExisting.mock.calls[0].arguments[0];
     assert.equal(filter.event, eventId);
     assert.equal(filter.round, roundOne);
+    assert.deepEqual(filter.$or[0], { registration: registrationId });
     assert.deepEqual(filter.$or.at(-1), {
       "teamMembers.email": { $in: ["leader@example.test", "participant@example.test"] },
     });
@@ -171,17 +174,30 @@ describe("Round-scoped submission duplicate detection (#186)", () => {
     const result = await submitWith({ roundId: roundOne });
 
     assert.equal(result.error?.statusCode, 400);
-    assert.equal(result.error.message, "You already have a submission for this round.");
+    assert.match(result.error.message, /already exists for this round/);
     assert.equal(remove.mock.callCount(), 1);
   });
 
-  test("the unique index is scoped to event, participant and round", () => {
+  test("round-less unique-index races keep the event-level message", async (t) => {
+    const duplicateKey = Object.assign(new Error("E11000 duplicate key"), { code: 11000 });
+    mockServices(t, { createError: duplicateKey });
+
+    const result = await submitWith({});
+
+    assert.equal(result.error?.statusCode, 400);
+    assert.match(result.error.message, /already exists for this team or competitor/);
+  });
+
+  test("participant and registration unique indexes are both scoped to the round", () => {
     const uniqueIndexes = Submission.schema
       .indexes()
       .filter(([, options]) => options?.unique)
-      .map(([fields]) => fields);
+      .map(([fields, options]) => ({ fields, partial: options.partialFilterExpression }));
 
-    assert.deepEqual(uniqueIndexes, [{ event: 1, participant: 1, round: 1 }]);
+    assert.deepEqual(uniqueIndexes, [
+      { fields: { event: 1, participant: 1, round: 1 }, partial: undefined },
+      { fields: { event: 1, registration: 1, round: 1 }, partial: { registration: { $exists: true } } },
+    ]);
   });
 });
 
@@ -206,45 +222,61 @@ describe("Submission unique index migration (#186)", () => {
     };
   }
 
-  test("drops the legacy one-per-event index and builds the round-scoped index", async () => {
+  test("drops both legacy one-per-event indexes and builds the round-scoped indexes", async () => {
+    assert.deepEqual(LEGACY_SUBMISSION_INDEXES, ["event_1_participant_1", "event_1_registration_1"]);
     const model = fakeModel({
-      indexes: [{ name: "_id_" }, { name: LEGACY_SUBMISSION_INDEX, unique: true }],
+      indexes: [
+        { name: "_id_" },
+        { name: "event_1_participant_1", unique: true },
+        { name: "event_1_registration_1", unique: true },
+      ],
     });
 
-    const result = await migrateSubmissionUniqueIndex(model);
+    const result = await migrateSubmissionUniqueIndexes(model);
 
-    assert.deepEqual(result, { droppedLegacyIndex: true });
-    assert.deepEqual(model.calls.dropIndex, [LEGACY_SUBMISSION_INDEX]);
+    assert.deepEqual(result, { droppedLegacyIndexes: LEGACY_SUBMISSION_INDEXES });
+    assert.deepEqual(model.calls.dropIndex, LEGACY_SUBMISSION_INDEXES);
     assert.equal(model.calls.createIndexes, 1);
   });
 
+  test("drops only the legacy indexes that exist", async () => {
+    const model = fakeModel({ indexes: [{ name: "_id_" }, { name: "event_1_registration_1" }] });
+
+    const result = await migrateSubmissionUniqueIndexes(model);
+
+    assert.deepEqual(result, { droppedLegacyIndexes: ["event_1_registration_1"] });
+    assert.deepEqual(model.calls.dropIndex, ["event_1_registration_1"]);
+  });
+
   test("does nothing destructive when the legacy index is absent", async () => {
-    const model = fakeModel({ indexes: [{ name: "_id_" }, { name: "event_1_participant_1_round_1" }] });
+    const model = fakeModel({
+      indexes: [{ name: "_id_" }, { name: "event_1_participant_1_round_1" }, { name: "event_1_registration_1_round_1" }],
+    });
 
-    const result = await migrateSubmissionUniqueIndex(model);
+    const result = await migrateSubmissionUniqueIndexes(model);
 
-    assert.deepEqual(result, { droppedLegacyIndex: false });
+    assert.deepEqual(result, { droppedLegacyIndexes: [] });
     assert.deepEqual(model.calls.dropIndex, []);
     assert.equal(model.calls.createIndexes, 1);
   });
 
   test("handles a missing collection and a concurrently dropped index", async () => {
     const noCollection = fakeModel({ indexesError: Object.assign(new Error("ns not found"), { code: 26 }) });
-    assert.deepEqual(await migrateSubmissionUniqueIndex(noCollection), { droppedLegacyIndex: false });
+    assert.deepEqual(await migrateSubmissionUniqueIndexes(noCollection), { droppedLegacyIndexes: [] });
     assert.equal(noCollection.calls.createIndexes, 1);
 
     const alreadyDropped = fakeModel({
-      indexes: [{ name: LEGACY_SUBMISSION_INDEX }],
+      indexes: [{ name: "event_1_participant_1" }],
       dropError: Object.assign(new Error("index not found"), { code: 27 }),
     });
-    assert.deepEqual(await migrateSubmissionUniqueIndex(alreadyDropped), { droppedLegacyIndex: false });
+    assert.deepEqual(await migrateSubmissionUniqueIndexes(alreadyDropped), { droppedLegacyIndexes: [] });
     assert.equal(alreadyDropped.calls.createIndexes, 1);
   });
 
   test("propagates unexpected database errors", async () => {
     const model = fakeModel({ indexesError: Object.assign(new Error("not authorized"), { code: 13 }) });
 
-    await assert.rejects(migrateSubmissionUniqueIndex(model), /not authorized/);
+    await assert.rejects(migrateSubmissionUniqueIndexes(model), /not authorized/);
     assert.equal(model.calls.createIndexes, 0);
   });
 });
