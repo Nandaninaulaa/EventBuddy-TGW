@@ -736,7 +736,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     const { pollId } = req.params;
     const { optionId } = req.body;
 
-    if (!optionId) return next(new AppError("Option ID is required.", 400));
+    if (typeof optionId !== "string" || !optionId.trim()) return next(new AppError("Option ID is required.", 400));
 
     const poll = await Poll.findById(pollId);
     if (!poll) return next(new AppError("Poll not found.", 404));
@@ -753,37 +753,28 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));
     if (poll.expiresAt && new Date() > new Date(poll.expiresAt)) {
-      poll.isClosed = true;
-      await poll.save();
+      await Poll.updateOne({ _id: poll._id, expiresAt: { $lt: new Date() } }, { $set: { isClosed: true } });
       return next(new AppError("This poll has expired.", 400));
     }
 
-    const userId = req.user._id;
+    if (!poll.options.some(opt => opt.id === optionId)) {
+      return next(new AppError("Option not found.", 404));
+    }
 
-    // Remove user's previous vote on other options in this poll
-    poll.options.forEach((opt) => {
-      const idx = opt.votes.indexOf(userId);
-      if (idx > -1) {
-        opt.votes.splice(idx, 1);
-      }
-    });
-
-    // Add vote to the chosen option
-    const targetOption = poll.options.find((opt) => opt.id === optionId);
-    if (!targetOption) return next(new AppError("Option not found.", 404));
-
-    targetOption.votes.push(userId);
-    await poll.save();
-    await poll.populate("creator", "name avatar role");
+    const updatedPoll = await Poll.castVote(poll, req.user._id, optionId);
+    if (!updatedPoll) {
+      return next(new AppError("Poll is no longer open or the option is unavailable.", 409));
+    }
+    await updatedPoll.populate("creator", "name avatar role");
 
     // Emit live vote update
     try {
       const { getIO } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${poll.community}_${poll.channel}`).emit(
+        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
           "poll_voted",
-          poll
+          updatedPoll
         );
       }
     } catch (sErr) {
@@ -792,7 +783,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      poll,
+      poll: updatedPoll,
     });
   } catch (err) {
     next(err);

@@ -240,9 +240,6 @@ router.post(
         }
       }
     } catch (err) {
-      if (err.name === "ValidationError") {
-        return next(new AppError(err.message, 400));
-      }
       next(err);
     }
   }
@@ -325,9 +322,6 @@ router.put(
 
       res.status(200).json({ success: true, round });
     } catch (err) {
-      if (err.name === "ValidationError") {
-        return next(new AppError(err.message, 400));
-      }
       next(err);
     }
   }
