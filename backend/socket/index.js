@@ -1586,6 +1586,44 @@ const initSocket = (httpServer) => {
         },
       };
 
+      // A supplied target is never allowed to fall back to a public audience.
+      if (Object.prototype.hasOwnProperty.call(data, "targetTeamId")) {
+        if (typeof data.targetTeamId !== "string" || !data.targetTeamId.trim() ||
+            data.targetTeamId.length > 64) {
+          return reject({ message: "Invalid target registration." });
+        }
+        const registration = await Registration.findOne({
+          _id: data.targetTeamId,
+          event: data.eventId,
+          status: "registered",
+        }).select("participant teamMembers");
+        if (!registration) {
+          return reject({ message: "Target registration not found for this event." });
+        }
+
+        const ids = new Set();
+        if (registration.participant) ids.add(registration.participant.toString());
+        const emails = [];
+        for (const member of registration.teamMembers || []) {
+          if (member.status !== "accepted") continue;
+          if (member.user) ids.add(member.user.toString());
+          else if (member.email) emails.push(member.email);
+        }
+        for (const id of await resolveVerifiedUserIdsFromEmails(emails)) ids.add(id);
+        if (!ids.size) return reject({ message: "No authorized team recipients." });
+
+        const recipients = await fetchSocketsForUsers(ids);
+        for (const recipient of recipients) {
+          const user = getSocketUser(recipient);
+          if (user?.isVerified === true) {
+            // Socket IDs are private adapter rooms, including across Redis nodes.
+            io.to(recipient.id).emit("announcement_live", sanitized);
+          }
+        }
+        if (typeof acknowledge === "function") acknowledge({ success: true });
+        return;
+      }
+
       // Direct broadcast to the appropriate audience room tier
       const targetRoom =
         data.visibleTo === "registered"
