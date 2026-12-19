@@ -1245,10 +1245,10 @@ const MultiStepOnboarding = () => {
                 {/* Technical Skills Tags Multi-Select */}
                 <div className="space-y-2">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                    <span>Technical Skills (Select all that apply)</span>
+                    <span id="onboard-skills">Technical Skills (Select all that apply)</span>
                     <span className="text-primary text-[10px]">{profileData.skills.length} selected</span>
                   </div>
-                  <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 bg-slate-900/40 rounded-xl border border-white/5">
+                  <div role="group" aria-labelledby="onboard-skills" className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 bg-slate-900/40 rounded-xl border border-white/5">
                     {SKILL_OPTIONS.map((skill) => {
                       const isSelected = profileData.skills.includes(skill);
                       return (
@@ -1272,10 +1272,10 @@ const MultiStepOnboarding = () => {
                 {/* Domain Interests */}
                 <div className="space-y-2">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
-                    <span>Domain Interests</span>
+                    <span id="onboard-domains">Domain Interests</span>
                     <span className="text-secondary text-[10px]">{profileData.domainInterests.length} selected</span>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div role="group" aria-labelledby="onboard-domains" className="flex flex-wrap gap-2">
                     {DOMAIN_OPTIONS.map((domain) => {
                       const isSelected = profileData.domainInterests.includes(domain);
                       return (
@@ -1318,10 +1318,10 @@ const MultiStepOnboarding = () => {
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Short Bio (160 max)</label>
+                    <label htmlFor="onboard-bio" className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Short Bio (160 max)</label>
                     <span className="text-[10px] text-slate-500">{profileData.bio.length} / 160</span>
                   </div>
-                  <input
+                  <input id="onboard-bio"
                     type="text"
                     maxLength={160}
                     value={profileData.bio}
