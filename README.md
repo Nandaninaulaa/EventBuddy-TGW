@@ -267,7 +267,7 @@ Open your browser to [http://localhost:5173](http://localhost:5173).
 
 ### Public event discovery
 
-`GET /api/events` accepts an optional `status` filter for `published`, `ongoing`, or `completed` events (case-insensitive). When omitted or set to `All`, the filter defaults to `published`. The endpoint returns public events only and rejects unsupported statuses.
+`GET /api/events` accepts an optional `status` filter for `published`, `ongoing`, or `completed` events (case-insensitive). When omitted or set to `All`, the filter defaults to `published`. The endpoint returns public events only and rejects unsupported statuses. Results are paginated with optional `page` (default `1`) and `limit` (default `10`, maximum `50`) query parameters, both positive integers; invalid values, or a `limit` above 50, return HTTP 400. Each event includes a `trackCount`, and the response includes `totalPages`, `currentPage`, and `totalCount`.
 
 ### Nearby event discovery
 
