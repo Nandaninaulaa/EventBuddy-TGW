@@ -83,7 +83,13 @@ const eventValidationSchema = z.object({
   eventStart: z.string().min(1, "Event start date is required"),
   eventEnd: z.string().min(1, "Event end date is required"),
   submissionDeadline: z.string().nullable().optional(),
-  maxParticipants: z.number().nullable().optional(),
+  // null / 0 mean unlimited capacity; negative values are never valid.
+  maxParticipants: z
+    .number()
+    .int("Maximum participants must be a whole number")
+    .min(0, "Maximum participants cannot be negative")
+    .nullable()
+    .optional(),
   status: z.enum(["draft", "published", "ongoing", "completed", "cancelled"]).optional().default("draft"),
   visibility: z.enum(["public", "private"]).optional().default("public"),
   allowSolo: z.boolean().optional().default(true),
