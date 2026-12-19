@@ -1,4 +1,5 @@
-import { acceptSnapshot, remainingSeconds } from "../../utils/timerSnapshot";
+import { subscribeTimer } from "../../utils/timerSnapshot";
+import { getRoundDeadlineMs, getRoundRemaining, EMPTY_ROUND_REMAINING, markRoundWarning } from "../../utils/roundCountdown";
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -24,34 +25,25 @@ const playChime = (frequency = 880, duration = 0.5) => {
 
 const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
-  const [roundRemaining, setRoundRemaining] = useState({ hours: 0, minutes: 0, seconds: 0, isEnded: false, totalSeconds: 0 });
+  const [now, setNow] = useState(Date.now);
   const [snapshot, setSnapshot] = useState(null);
   const eventId = event?._id;
   const roundId = activeRound?.status === "active" ? activeRound._id : null;
   const timer = roundId && snapshot?.roundId === roundId && snapshot.eventId === eventId
     ? snapshot : null;
-  const isPaused = timer?.pausedAt != null;
+  const deadline = timer ? getRoundDeadlineMs({ submissionDeadline: timer.deadline }) : getRoundDeadlineMs(activeRound);
+  const pausedAt = timer ? timer.pausedAt : activeRound?.timer?.pausedAt;
+  const offsetMs = timer ? timer.offsetMs : activeRound?.timer?.offsetMs ?? 0;
+  const isPaused = pausedAt != null;
+  const roundRemaining = deadline === null ? EMPTY_ROUND_REMAINING
+    : getRoundRemaining(deadline + offsetMs, pausedAt ?? now);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const alertedMarks = useRef(new Set());
+  const alertedMarks = useRef(new Map());
 
   useEffect(() => {
-    alertedMarks.current.clear();
     setSnapshot(null);
     if (!socket || !eventId || !roundId) return;
-    const refresh = (data) => {
-      if (data.eventId === eventId) socket.emit("timer_subscribe", { eventId, roundId });
-    };
-    const sync = (data) => setSnapshot(prev => acceptSnapshot(prev, data, eventId, roundId));
-    const disconnect = () => setSnapshot(null);
-    socket.on("timer_sync", sync);
-    socket.on("timer_refresh", refresh);
-    socket.on("disconnect", disconnect);
-    if (socket.connected) refresh({ eventId });
-    return () => {
-      socket.off("timer_sync", sync);
-      socket.off("timer_refresh", refresh);
-      socket.off("disconnect", disconnect);
-    };
+    return subscribeTimer(socket, eventId, roundId, setSnapshot);
   }, [socket, eventId, roundId]);
 
   // Event Level Countdown
@@ -80,41 +72,26 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
 
   // Round Level Countdown
   useEffect(() => {
-    if (!timer?.deadline) return;
-    const tick = () => {
-      const diff = remainingSeconds(timer, Date.now());
-
-      if (diff <= 0) {
-        setRoundRemaining({ hours: 0, minutes: 0, seconds: 0, isEnded: true, totalSeconds: 0 });
-      } else {
-        const hours = Math.floor(diff / 3600);
-        const minutes = Math.floor((diff % 3600) / 60);
-        const seconds = diff % 60;
-        setRoundRemaining({ hours, minutes, seconds, isEnded: false, totalSeconds: diff });
-
-        // Warning alerts at 15m (900s), 5m (300s), 1m (60s)
-        if (soundEnabled && !isPaused) {
-          if (diff === 900 && !alertedMarks.current.has(900)) {
-            alertedMarks.current.add(900);
-            playChime(587, 0.4);
-            toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
-          } else if (diff === 300 && !alertedMarks.current.has(300)) {
-            alertedMarks.current.add(300);
-            playChime(659, 0.6);
-            toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
-          } else if (diff === 60 && !alertedMarks.current.has(60)) {
-            alertedMarks.current.add(60);
-            playChime(880, 1.0);
-            toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
-          }
-        }
-      }
-    };
-    tick();
-    if (isPaused) return;
-    const interval = setInterval(tick, 1000);
+    if (deadline === null || isPaused) return;
+    setNow(Date.now());
+    const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [timer, isPaused, soundEnabled]);
+  }, [deadline, isPaused, roundId]);
+
+  useEffect(() => {
+    const diff = roundRemaining.totalSeconds;
+    if (!soundEnabled || isPaused || !markRoundWarning(alertedMarks.current, roundId, diff)) return;
+    if (diff === 900) {
+      playChime(587, 0.4);
+      toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
+    } else if (diff === 300) {
+      playChime(659, 0.6);
+      toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
+    } else {
+      playChime(784, 0.8);
+      toast("1 minute remaining!", { icon: "🔥" });
+    }
+  }, [roundRemaining.totalSeconds, roundId, soundEnabled, isPaused]);
 
   const control = (action, extraMinutes) => {
     if (!socket?.connected || !timer) return;
@@ -214,12 +191,12 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <Sparkles className="h-3 w-3" /> Active Round Countdown
             </span>
             <span className="text-[10px] font-bold text-white px-2 py-0.5 rounded bg-secondary/20">
-              {timer?.deadline ? activeRound.name : "No timer"}{isPaused && " · Paused"}
+              {activeRound?.name || activeRound?.title || "No timer"}{isPaused && " · Paused"}
             </span>
           </div>
 
-          {!timer?.deadline ? (
-            <p className="text-center text-sm text-slate-400">Waiting for a timed round</p>
+          {deadline === null ? (
+            <p className="text-center text-sm text-slate-400">{activeRound ? "No submission deadline set" : "No active round"}</p>
           ) : (
           <div className="flex items-center justify-center gap-2 sm:gap-4 py-2">
             <div className="flex flex-col items-center">

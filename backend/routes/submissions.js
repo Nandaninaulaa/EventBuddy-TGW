@@ -16,6 +16,7 @@ const { isEligibleForAiShortlist } = require("../utils/shortlistEligibility");
 const { sendMailHelper } = require("../utils/emailService");
 
 const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
+const ROUND_CLOSED_STATUSES = new Set(["completed", "cancelled"]);
 
 /**
  * Returns true if the submission qualifies its participant/team as shortlisted.
@@ -152,8 +153,18 @@ router.post(
         if (typeof roundId !== "string" || !isObjectIdOrHexString(roundId)) {
           return next(new AppError("Invalid round for this event.", 400));
         }
-        if (!(await Round.exists({ _id: { $eq: roundId }, event: event._id }))) {
+        const round = await Round.findOne(
+          { _id: { $eq: roundId }, event: event._id },
+          "status submissionDeadline"
+        ).lean();
+        if (!round) {
           return next(new AppError("Invalid round for this event.", 400));
+        }
+        if (ROUND_CLOSED_STATUSES.has(round.status)) {
+          return next(new AppError("This round is not accepting submissions.", 400));
+        }
+        if (round.submissionDeadline && new Date(round.submissionDeadline) < new Date()) {
+          return next(new AppError("The submission deadline for this round has passed.", 400));
         }
       }
 

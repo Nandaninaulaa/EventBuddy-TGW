@@ -362,7 +362,7 @@ rounds, other members receive only `timer_refresh` and must resubscribe.
 
 Discard older revisions and other rounds. Remaining milliseconds equal
 `Date.parse(deadline) + offsetMs - (pausedAt ?? Date.now())`, clamped at zero.
-The deadline uses submissionDeadline with endDate as fallback. Timestamp
+Only submissionDeadline sets the countdown. Rounds without one have no timer. Timestamp
 numbers are Unix milliseconds. Running clocks assume synchronized device time.
 
 ### announcement_live
@@ -442,3 +442,13 @@ npm test
 ```
 
 This document-only change does not modify runtime code or introduce dependencies.
+
+### Scheduled round updates
+
+The [round worker](../backend/utils/roundLifecycle.js) emits `rounds_updated`
+to the authorized `event_<eventId>` room after changing one or more rounds.
+The payload contains only `{ eventId }`. EventDetail refetches
+`GET /api/rounds/event/:eventId` on notification and reconnect so the API
+applies the viewer's current access, including private round restrictions.
+Overlapping transitions are batched per event per worker pass. Use the Redis
+adapter for cross-instance delivery.

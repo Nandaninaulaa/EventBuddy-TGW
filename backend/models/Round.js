@@ -45,6 +45,7 @@ const roundSchema = new mongoose.Schema(
       pausedAt: { type: Number, default: null },
       offsetMs: { type: Number, default: 0, min: 0 },
     },
+    schedulePaused: { type: Boolean, default: false },
     submissionDeadline: {
       type: Date,
       default: null,
@@ -87,6 +88,9 @@ const roundSchema = new mongoose.Schema(
 
 // Ensure round order is unique per event
 roundSchema.index({ event: 1, order: 1 }, { unique: true });
+
+roundSchema.index({ status: 1, startDate: 1 });
+roundSchema.index({ status: 1, endDate: 1 });
 
 // Ensure round dates are logically ordered before saving
 roundSchema.pre("validate", function () {

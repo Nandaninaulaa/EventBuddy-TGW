@@ -8,7 +8,7 @@ function snapshot(round) {
     revision,
     pausedAt,
     offsetMs,
-    deadline: round.submissionDeadline ?? round.endDate,
+    deadline: round.submissionDeadline ?? null,
   };
 }
 
@@ -71,7 +71,7 @@ function registerRoundTimer(socket, verifyEventAccess, verifyEventOwnership) {
     try {
       const filter = { _id: String(roundId), event: String(eventId), status: "active" };
       const round = await Round.findOne(filter);
-      if (!round || !(round.submissionDeadline ?? round.endDate)) return fail("No active timed round.");
+      if (!round || !round.submissionDeadline) return fail("No active timed round.");
       const current = snapshot(round);
       if (revision !== current.revision) return socket.emit("timer_sync", current);
       const timer = transition(current, action, extraMinutes, Date.now());

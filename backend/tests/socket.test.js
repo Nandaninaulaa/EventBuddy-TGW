@@ -496,6 +496,22 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
   // =========================================================================
   // SECTION 2: Event Room Joining & Status Authorization
   // =========================================================================
+  test("rounds_updated reaches joined clients only for their event", (t, done) => {
+    const client = createClient({});
+    client.on("connect", () => {
+      client.emit("join_event", "event-public", (response) => {
+        assert.equal(response.success, true);
+        client.once("rounds_updated", (data) => {
+          assert.deepEqual(data, { eventId: "event-public" });
+          client.disconnect();
+          done();
+        });
+        io.to("event_event-private").emit("rounds_updated", { eventId: "event-private" });
+        io.to("event_event-public").emit("rounds_updated", { eventId: "event-public" });
+      });
+    });
+  });
+
   test("join_event: permits guest to join published public event room with audience 'all'", (t, done) => {
     const client = createClient({});
 
@@ -965,6 +981,13 @@ describe("Socket.IO Authorization, Handshake & Room Security Integration Tests",
     await send(owner, "pause", 4);
     assert.deepEqual((await refresh)[0], { eventId: ids.eventId });
     assert.equal(leaked.mock.callCount(), 0);
+    stored.isPublic = true;
+    stored.endDate = new Date(Date.now() + 3600000);
+    stored.submissionDeadline = null;
+    assert.equal((await join(owner)).deadline, null);
+    const untimed = once(owner, "socket_error");
+    owner.emit("timer_control", { ...ids, revision: 5, action: "pause" });
+    assert.match((await untimed)[0].message, /No active timed round/);
   });
   // =========================================================================
   // SECTION 6: Phase 1.2 Revocation & Audience Validation Integration Tests
