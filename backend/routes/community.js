@@ -213,6 +213,40 @@ const verifyCommunityEventAccess = async (event, user) => {
   };
 };
 
+const DUPLICATE_KEY_ERROR = 11000;
+
+/**
+ * Returns the event's community, creating it on first access.
+ * Two first-time requests can both miss the read and race to create; the unique
+ * event index lets only one insert win. The loser recovers by re-reading the
+ * winning document instead of failing with a duplicate-key error.
+ */
+async function getOrCreateEventCommunity(event) {
+  const existing = await Community.findOne({ event: event._id });
+  if (existing) return existing;
+
+  try {
+    return await Community.create({
+      event: event._id,
+      name: `${event.title} Community`,
+      description: `Official collaboration space for ${event.title}`,
+      avatar: event.bannerUrl || "",
+      members: [
+        {
+          user: event.organizer,
+          role: "admin",
+          joinedAt: new Date(),
+        },
+      ],
+    });
+  } catch (err) {
+    if (err?.code !== DUPLICATE_KEY_ERROR) throw err;
+    const winner = await Community.findOne({ event: event._id });
+    if (!winner) throw err;
+    return winner;
+  }
+}
+
 // @route   GET /api/community/event/:eventId
 // @desc    Get or auto-create community for an event with strict authorization
 router.get("/event/:eventId", protect, async (req, res, next) => {
@@ -229,24 +263,8 @@ router.get("/event/:eventId", protect, async (req, res, next) => {
       return next(new AppError(authCheck.message, authCheck.status));
     }
 
-    let community = await Community.findOne({ event: eventId });
-
-    // Auto-create community if it doesn't exist yet
-    if (!community) {
-      community = await Community.create({
-        event: eventId,
-        name: `${event.title} Community`,
-        description: `Official collaboration space for ${event.title}`,
-        avatar: event.bannerUrl || "",
-        members: [
-          {
-            user: event.organizer,
-            role: "admin",
-            joinedAt: new Date(),
-          },
-        ],
-      });
-    }
+    // Race-safe: concurrent first-time requests all resolve to the single winning community.
+    const community = await getOrCreateEventCommunity(event);
 
     // Check if current authorized user is in members list; if not, add with appropriate role
     const isMember = community.members.some(
