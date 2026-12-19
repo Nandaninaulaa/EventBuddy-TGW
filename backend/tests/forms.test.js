@@ -228,6 +228,49 @@ describe("Form response pagination and CSV streaming", () => {
     }
   });
 
+  test("rejects duplicate or blank labels when creating a form", async (t) => {
+    t.mock.method(Event, "findById", () => makeQuery({ _id: "event-1", organizer: "u-owner" }));
+    const create = t.mock.method(Form, "create", async (payload) => payload);
+    const base = { title: "Registration", isPublished: true };
+    const field = (label) => ({ label, type: "text" });
+    for (const fields of [
+      [field("New Field"), field("New Field")],
+      [field(" Name "), field("Name")],
+      [field(""), field("Email")],
+      [field("   ")],
+      [field("constructor")],
+    ]) {
+      const response = await fetch(`${baseUrl}/api/forms/event/event-1`, {
+        method: "POST",
+        headers: { ...getHeaders("u-owner"), "Content-Type": "application/json" },
+        body: JSON.stringify({ ...base, fields }),
+      });
+      assert.equal(response.status, 400, JSON.stringify(fields));
+    }
+    assert.equal(create.mock.callCount(), 0);
+
+    const response = await fetch(`${baseUrl}/api/forms/event/event-1`, {
+      method: "POST",
+      headers: { ...getHeaders("u-owner"), "Content-Type": "application/json" },
+      body: JSON.stringify({ ...base, fields: [field(" Name "), field("Email")] }),
+    });
+    assert.equal(response.status, 201);
+    assert.deepEqual((await response.json()).form.fields.map(({ label }) => label), ["Name", "Email"]);
+    assert.equal(create.mock.callCount(), 1);
+  });
+
+  test("rejects publication of legacy forms containing duplicate labels", async (t) => {
+    t.mock.method(Form, "findById", () => makeQuery({
+      ...mockForm,
+      isPublished: false,
+      fields: [{ label: "New Field", type: "text" }, { label: "New Field", type: "text" }],
+    }));
+    const update = t.mock.method(Form, "findOneAndUpdate", async () => ({ isPublished: true }));
+    const response = await change("PATCH", { isPublished: true, version: 3 });
+    assert.equal(response.status, 400);
+    assert.equal(update.mock.callCount(), 0);
+  });
+
   test("allows publication changes but preserves fields with prior responses", async (t) => {
     const fields = [{ type: "text", label: "Question" }];
     t.mock.method(FormResponse, "exists", async () => ({ _id: "saved" }));
