@@ -86,6 +86,7 @@ app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
+app.use("/api/scheduling", require("./routes/scheduling"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
