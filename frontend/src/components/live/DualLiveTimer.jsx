@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
-import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, markRoundWarning } from "../../utils/roundCountdown";
+import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings } from "../../utils/roundCountdown";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -35,6 +35,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [roundOverrideSeconds, setRoundOverrideSeconds] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const alertedMarksByRound = useRef(new Map());
+  const previousTick = useRef(null);
 
   // Socket.io sync listener
   useEffect(() => {
@@ -85,37 +86,53 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   // Round Level Countdown
   useEffect(() => {
     if (roundDeadlineMs === null) {
+      previousTick.current = null;
       setRoundRemaining(EMPTY_ROUND_REMAINING);
       return;
     }
 
-    const interval = setInterval(() => {
-      if (isPaused) return;
+    const readRemaining = () => getRoundRemaining(roundDeadlineMs, Date.now(), roundOverrideSeconds || 0);
+    const initial = readRemaining();
+    const scheduleKey = JSON.stringify([activeRoundId, roundDeadlineMs, roundOverrideSeconds]);
+    if (previousTick.current?.key !== scheduleKey) {
+      previousTick.current = { key: scheduleKey, seconds: initial.totalSeconds };
+    }
 
-      const remaining = getRoundRemaining(roundDeadlineMs, Date.now(), roundOverrideSeconds || 0);
-      const diff = remaining.totalSeconds;
+    const tick = () => {
+      if (isPaused) return;
+      const remaining = readRemaining();
+      const previous = previousTick.current.seconds;
+      previousTick.current.seconds = remaining.totalSeconds;
       setRoundRemaining(remaining);
 
-      // Record only configured warnings, independently for each round ID.
-      if (
-        !remaining.isEnded &&
-        soundEnabled &&
-        markRoundWarning(alertedMarksByRound.current, activeRoundId, diff)
-      ) {
-        if (diff === 900) {
+      const warnings = collectRoundWarnings(
+        alertedMarksByRound.current, activeRoundId, previous, remaining.totalSeconds
+      );
+      if (!soundEnabled) return;
+      for (const threshold of warnings) {
+        if (threshold === 900) {
           playChime(587, 0.4);
           toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
-        } else if (diff === 300) {
+        } else if (threshold === 300) {
           playChime(659, 0.6);
           toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
-        } else if (diff === 60) {
+        } else if (threshold === 60) {
           playChime(880, 1.0);
           toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
         }
       }
-    }, 1000);
+    };
 
-    return () => clearInterval(interval);
+    tick();
+    const interval = setInterval(tick, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [activeRoundId, roundDeadlineMs, isPaused, roundOverrideSeconds, soundEnabled]);
 
   // Organizer controls
