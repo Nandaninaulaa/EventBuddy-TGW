@@ -77,7 +77,7 @@ const MultiStepOnboarding = () => {
   const [userId, setUserId] = useState(userIdParam);
   const [loading, setLoading] = useState(false);
   const [accessibleError, setAccessibleError] = useState("");
-  const reportError = (message) => { setAccessibleError(message); };
+  const reportError = (message) => { setAccessibleError(message); return toast.error(message); };
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [showWelcomeModal, setShowWelcomeModal] = useState(false);
@@ -1244,10 +1244,10 @@ const MultiStepOnboarding = () => {
 
                 {/* Technical Skills Tags Multi-Select */}
                 <div className="space-y-2">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center justify-between">
                     <span>Technical Skills (Select all that apply)</span>
                     <span className="text-primary text-[10px]">{profileData.skills.length} selected</span>
-                  </label>
+                  </div>
                   <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-1 bg-slate-900/40 rounded-xl border border-white/5">
                     {SKILL_OPTIONS.map((skill) => {
                       const isSelected = profileData.skills.includes(skill);
