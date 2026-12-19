@@ -471,4 +471,80 @@ describe("Team matching integration tests", () => {
     assert.deepEqual(body.suggestions, []);
     assert.equal(aiCalls, 0);
   });
+
+  async function requestAiSuggestionsWith(aiContent) {
+    createTeamRequest({
+      _id: "team-request-1",
+      event: event._id,
+      participant: "user-one",
+      skills: ["React"],
+      lookingFor: ["Node.js"],
+      status: "seeking",
+    });
+    const candidate = createTeamRequest({
+      _id: "team-request-2",
+      event: event._id,
+      participant: "user-two",
+      skills: ["Node.js"],
+      lookingFor: ["React"],
+      status: "seeking",
+    });
+    candidate.participant = users["user-two"];
+
+    const stubbedCreate = openRouterClient.chat.completions.create;
+    openRouterClient.chat.completions.create = async () => {
+      aiCalls += 1;
+      return { choices: [{ message: { content: aiContent } }] };
+    };
+
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/matching/event/event-1/ai-suggest`,
+        {
+          method: "POST",
+          headers: headersFor("user-one"),
+          body: JSON.stringify({}),
+        }
+      );
+      return { response, body: await response.json() };
+    } finally {
+      openRouterClient.chat.completions.create = stubbedCreate;
+    }
+  }
+
+  test("filters unknown, duplicate and invalid AI matches before responding", async () => {
+    const { response, body } = await requestAiSuggestionsWith(
+      JSON.stringify({
+        rankedMatches: [
+          { id: "unknown-request", compatibilityScore: 99, reason: "Not a supplied candidate." },
+          { id: "team-request-2", compatibilityScore: 250, reason: "Out of range score." },
+          { id: "team-request-2", compatibilityScore: 88, reason: "Strong backend overlap.", participant: { name: "Spoofed" } },
+          { id: "team-request-2", compatibilityScore: 70, reason: "Duplicate entry." },
+        ],
+        overallAdvice: "Agree on a stack early.",
+      })
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(aiCalls, 1);
+    assert.equal(body.suggestions.length, 1);
+    assert.equal(body.suggestions[0].id, "team-request-2");
+    assert.equal(body.suggestions[0].compatibilityScore, 88);
+    assert.equal(body.suggestions[0].reason, "Strong backend overlap.");
+    assert.equal(body.suggestions[0].participant._id, "user-two");
+    assert.equal(body.suggestions[0].participant.name, "Participant Two");
+    assert.ok(body.suggestions.every((s) => s.participant !== null));
+    assert.equal(body.overallAdvice, "Agree on a stack early.");
+  });
+
+  test("returns 502 when the AI response is malformed", async () => {
+    for (const content of ["not json", JSON.stringify({ rankedMatches: "team-request-2" })]) {
+      teamRequests = [];
+      const { response, body } = await requestAiSuggestionsWith(content);
+
+      assert.equal(response.status, 502);
+      assert.equal(body.success, false);
+      assert.match(body.message, /invalid matching response/i);
+    }
+  });
 });
