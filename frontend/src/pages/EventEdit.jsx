@@ -1117,10 +1117,11 @@ const EventEdit = () => {
 
                         {/* Grading Selector dropdown */}
                         <div className="space-y-1 w-full sm:w-48 md:w-full">
-                          <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 md:text-right font-mono">
+                          <label htmlFor={`evaluation-state-${sub._id}`} className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 md:text-right font-mono">
                             Assign Evaluation State
                           </label>
                           <select
+                            id={`evaluation-state-${sub._id}`}
                             value={sub.status}
                             onChange={(e) => handleGradeSubmission(sub._id, e.target.value)}
                             className="w-full bg-slate-950 border border-white/10 hover:border-white/20 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary transition-all cursor-pointer"
