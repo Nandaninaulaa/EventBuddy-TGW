@@ -26,6 +26,7 @@ function submitRequest(eventId, user, fileUrl) {
     file: { originalname: "submission.pdf", size: 10 },
   };
   const result = {};
+  let settle;
   const res = {
     status(code) {
       result.status = code;
@@ -33,15 +34,22 @@ function submitRequest(eventId, user, fileUrl) {
     },
     json(data) {
       result.data = data;
+      settle(result);
     },
   };
   return new Promise((resolve) => {
+    let settled = false;
+    settle = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     createSubmission(req, res, (error) => {
       result.error = error;
-      resolve(result);
+      settle(result);
     }).catch((error) => {
       result.error = error;
-      resolve(result);
+      settle(result);
     });
   });
 }
