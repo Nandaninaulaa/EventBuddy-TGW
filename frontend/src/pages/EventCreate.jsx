@@ -224,9 +224,10 @@ const EventCreate = () => {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1">
-                <label className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
+                <label htmlFor="create-event-category" className="text-xs font-semibold uppercase tracking-wider text-slate-300">Category</label>
                 <div className="relative">
                   <select
+                    id="create-event-category"
                     name="category"
                     value={formData.category}
                     onChange={handleChange}
