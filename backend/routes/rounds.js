@@ -272,10 +272,15 @@ router.post(
         explicitOrderValue = parsedOrder.value;
       }
 
+      if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
+        return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
         description,
+        schedulePaused: req.body.schedulePaused ?? false,
         roundType: roundType || "online",
         startDate: dateCheck.dates.startDate,
         endDate: dateCheck.dates.endDate,
@@ -352,12 +357,17 @@ router.put(
         return next(new AppError(dateCheck.error, 400));
       }
 
+      if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
+        return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
       const allowed = [
         "name",
         "description",
         "roundType",
         "order",
         "status",
+        "schedulePaused",
         "maxParticipants",
         "isPublic",
       ];

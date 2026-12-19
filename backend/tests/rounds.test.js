@@ -1229,6 +1229,7 @@ describe("Round Date Ordering & Validation Tests", () => {
 
     assert.equal(res.status, 201);
     const data = await res.json();
+    assert.equal(data.round.schedulePaused, false);
     assert.equal(data.round.submissionDeadline, null);
   });
 
@@ -1248,6 +1249,11 @@ describe("Round Date Ordering & Validation Tests", () => {
       save: async () => { },
     };
     Round.findById = () => makeQuery(storedRound);
+
+    const invalidPause = await fetch(`${baseUrl}/api/rounds/r-edit`, {
+      method: "PUT", headers, body: JSON.stringify({ schedulePaused: "false" }),
+    });
+    assert.equal(invalidPause.status, 400);
 
     const badStartRes = await fetch(`${baseUrl}/api/rounds/r-edit`, {
       method: "PUT",
@@ -1275,11 +1281,13 @@ describe("Round Date Ordering & Validation Tests", () => {
       headers,
       body: JSON.stringify({
         endDate: "2026-06-10T10:00:00Z",
+        schedulePaused: true,
         submissionDeadline: "",
       }),
     });
     assert.equal(validRes.status, 200);
     const data = await validRes.json();
+    assert.equal(data.round.schedulePaused, true);
     assert.equal(data.round.submissionDeadline, null);
 
     // Reject impossible calendar dates on PUT
