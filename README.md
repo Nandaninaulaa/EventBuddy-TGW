@@ -89,8 +89,8 @@ The platform enforces strict role-based access control (RBAC) across both API mi
 - **Network & State**: Axios, Socket.IO Client, React Hot Toast
 
 ### Backend
-- **Runtime & Server**: Node.js (`v22.x` / `v24.x` tested in CI), Express 4
-- **Database**: MongoDB via Mongoose 8
+- **Runtime & Server**: Node.js (`v22.x` / `v24.x` tested in CI), Express 5
+- **Database**: MongoDB via Mongoose 9
 - **Authentication**: JWT, bcrypt, Passport.js (Google & Facebook OAuth 2.0)
 - **Security**: Helmet, express-mongo-sanitize, express-rate-limit, Zod
 - **Real-Time**: Socket.IO 4 with token authentication verification
@@ -99,6 +99,9 @@ The platform enforces strict role-based access control (RBAC) across both API mi
 - **AI Integration**: OpenRouter API via OpenAI SDK
 - **Email Delivery**: Nodemailer, SendGrid Mail, Resend, node-cron
 - **Document Processing**: pdf-parse, officeparser, exceljs, pdfkit
+
+> [!NOTE]
+> Backend library versions above are **major versions** (for example, Express 5 means any `5.x` release). The exact semver ranges are declared in [`backend/package.json`](backend/package.json), and `backend/tests/docsVersions.test.js` fails if a documented major version drifts from that file.
 
 ---
 

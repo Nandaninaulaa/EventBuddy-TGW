@@ -7,8 +7,8 @@ The backend REST API and WebSocket server for **EventBuddy**, powered by Node.js
 ## 1. Tech Stack
 
 - **Runtime**: [Node.js](https://nodejs.org/) (`v22.x` / `v24.x` tested in CI)
-- **Web Framework**: [Express 4](https://expressjs.com/)
-- **Database & ODM**: [MongoDB](https://www.mongodb.com/) via [Mongoose 8](https://mongoosejs.com/)
+- **Web Framework**: [Express 5](https://expressjs.com/)
+- **Database & ODM**: [MongoDB](https://www.mongodb.com/) via [Mongoose 9](https://mongoosejs.com/)
 - **Authentication**: JWT ([jsonwebtoken](https://github.com/auth0/node-jsonwebtoken)), [bcrypt](https://github.com/kelektiv/node.bcrypt.js), [Passport.js](https://www.passportjs.org/) (Google & Facebook OAuth 2.0)
 - **Validation**: [Zod 3](https://zod.dev/)
 - **Security & Protection**: [Helmet](https://helmetjs.github.io/), [express-mongo-sanitize](https://github.com/fiznool/express-mongo-sanitize), [express-rate-limit](https://github.com/express-rate-limit/express-rate-limit)
@@ -18,6 +18,9 @@ The backend REST API and WebSocket server for **EventBuddy**, powered by Node.js
 - **AI Integrations**: [OpenRouter API](https://openrouter.ai/) via [OpenAI SDK](https://github.com/openai/openai-node)
 - **Email Delivery**: [Nodemailer](https://nodemailer.com/), [SendGrid](https://sendgrid.com/), and [Resend](https://resend.com/) with automated cron scheduling via [node-cron](https://github.com/node-cron/node-cron)
 - **Document Processing**: [pdf-parse](https://www.npmjs.com/package/pdf-parse), [officeparser](https://www.npmjs.com/package/officeparser), [exceljs](https://github.com/exceljs/exceljs), [pdfkit](https://pdfkit.org/)
+
+> [!NOTE]
+> Versions listed above are **major versions** (for example, Express 5 means any `5.x` release). The exact semver ranges are declared in [`package.json`](package.json), and `tests/docsVersions.test.js` fails if a documented major version drifts from that file.
 
 ---
 

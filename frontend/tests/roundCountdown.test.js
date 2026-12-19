@@ -4,6 +4,7 @@ import {
   EMPTY_ROUND_REMAINING,
   getRoundDeadlineMs,
   getRoundRemaining,
+  markRoundWarning,
 } from "../src/utils/roundCountdown.js";
 
 // Shaped like a Round document returned by GET /api/rounds/event/:eventId.
@@ -66,5 +67,79 @@ describe("round countdown remaining time", () => {
 
   test("exposes a non-ended empty state for rounds without a deadline", () => {
     assert.deepEqual({ ...EMPTY_ROUND_REMAINING }, { hours: 0, minutes: 0, seconds: 0, isEnded: false, totalSeconds: 0 });
+  });
+});
+
+describe("round warning history", () => {
+  const warningSeconds = [900, 300, 60];
+
+  test("two consecutive rounds each emit all three warnings exactly once", () => {
+    const marksByRound = new Map();
+    const first = makeRound();
+    const second = makeRound({
+      _id: "665f1c2e8b3a4d0012345679",
+      name: "Final Round",
+      order: 2,
+      submissionDeadline: "2026-12-16T18:00:00.000Z",
+    });
+    const emitted = [];
+
+    for (const round of [first, second]) {
+      const deadline = getRoundDeadlineMs(round);
+      // Simulate repeated timer callbacks within each threshold, as can
+      // happen after an effect reruns with the same round ID.
+      for (const seconds of warningSeconds) {
+        const now = deadline - seconds * 1000;
+        for (const tick of [now - 1000, now, now, now + 1000]) {
+          const remaining = getRoundRemaining(deadline, tick);
+          if (markRoundWarning(marksByRound, round._id, remaining.totalSeconds)) {
+            emitted.push([round._id, remaining.totalSeconds]);
+          }
+        }
+      }
+    }
+
+    assert.deepEqual(emitted, [first, second].flatMap(round =>
+      warningSeconds.map(seconds => [round._id, seconds])
+    ));
+  });
+
+  test("rounds sharing a deadline still have distinct warning histories", () => {
+    const marksByRound = new Map();
+    const first = makeRound();
+    const second = makeRound({ _id: "another-round" });
+    const deadline = getRoundDeadlineMs(first);
+    const remaining = getRoundRemaining(deadline, deadline - 900000);
+
+    assert.equal(getRoundDeadlineMs(second), deadline);
+    assert.equal(markRoundWarning(marksByRound, first._id, remaining.totalSeconds), true);
+    assert.equal(markRoundWarning(marksByRound, second._id, remaining.totalSeconds), true);
+    // Revisiting the original round must not duplicate its warning.
+    assert.equal(markRoundWarning(marksByRound, first._id, remaining.totalSeconds), false);
+    assert.equal(markRoundWarning(marksByRound, second._id, remaining.totalSeconds), false);
+  });
+
+  test("same-ID updates and extensions preserve already-fired warnings", () => {
+    const marksByRound = new Map();
+    const round = makeRound();
+    const deadline = getRoundDeadlineMs(round);
+    assert.equal(markRoundWarning(marksByRound, round._id, 900), true);
+
+    // Extend the same round; on the way down it reaches 15 minutes again.
+    const extendedRemaining = getRoundRemaining(deadline, deadline, 900);
+    assert.equal(markRoundWarning(marksByRound, { ...round }._id, extendedRemaining.totalSeconds), false);
+    assert.equal(markRoundWarning(marksByRound, round._id, 300), true);
+    assert.equal(markRoundWarning(marksByRound, round._id, 60), true);
+  });
+
+  test("non-warning ticks and missing round identities do not consume marks", () => {
+    const marksByRound = new Map();
+    const round = makeRound();
+    for (const seconds of [901, 899, 301, 299, 61, 59, 0]) {
+      assert.equal(markRoundWarning(marksByRound, round._id, seconds), false);
+    }
+    assert.equal(markRoundWarning(marksByRound, undefined, 900), false);
+    assert.equal(marksByRound.size, 0);
+    assert.equal(markRoundWarning(marksByRound, round._id, 900), true);
   });
 });

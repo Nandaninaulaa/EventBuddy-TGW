@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 
 import FormActions from "./FormActions";
-import { editableFields, formUpdate } from "./formEditing";
+import { editableFields, formUpdate, validateFieldLabels } from "./formEditing";
 
 const FormGenerator = () => {
   const { id } = useParams();
@@ -30,6 +30,8 @@ const FormGenerator = () => {
   const [formDesc, setFormDesc] = useState("");
   const [fields, setFields] = useState([]);
   const [isPublished, setIsPublished] = useState(true);
+  const [showLabelErrors, setShowLabelErrors] = useState(false);
+  const labelValidation = validateFieldLabels(fields);
 
   // Selected Form Responses Table
   const [activeFormResponses, setActiveFormResponses] = useState(null);
@@ -122,6 +124,7 @@ const FormGenerator = () => {
     setFormDesc("");
     setFields([]);
     setIsPublished(true);
+    setShowLabelErrors(false);
   };
 
   const editForm = (form) => {
@@ -132,6 +135,7 @@ const FormGenerator = () => {
     setTargetAudience(form.targetAudience);
     setFields(editableFields(form));
     setIsPublished(form.isPublished);
+    setShowLabelErrors(false);
     document.getElementById("form-builder")?.scrollIntoView({ behavior: "smooth" });
   };
 
@@ -154,12 +158,13 @@ const FormGenerator = () => {
   };
 
   const handleSaveForm = async () => {
+    setShowLabelErrors(true);
     if (!formTitle.trim()) {
       toast.error("Form title is required.");
       return;
     }
-    if (fields.length === 0) {
-      toast.error("Form must have at least one field.");
+    if (!labelValidation.valid) {
+      toast.error(labelValidation.message);
       return;
     }
 
@@ -445,7 +450,9 @@ const FormGenerator = () => {
                               type="text"
                               value={field.label}
                               onChange={(e) => handleFieldChange(fieldIdx, "label", e.target.value)}
-                              className="w-full bg-slate-950 border border-white/10 rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:outline-none"
+                              aria-invalid={showLabelErrors && labelValidation.invalidIndices.includes(fieldIdx)}
+                              aria-describedby={showLabelErrors && labelValidation.invalidIndices.includes(fieldIdx) ? "field-label-error" : undefined}
+                              className={`w-full bg-slate-950 border rounded-xl px-3 py-2 text-xs font-bold text-slate-200 focus:outline-none ${showLabelErrors && labelValidation.invalidIndices.includes(fieldIdx) ? "border-red-500" : "border-white/10"}`}
                             />
                           </div>
 
@@ -543,6 +550,10 @@ const FormGenerator = () => {
                       </div>
                     ))}
                   </fieldset>
+
+                  {showLabelErrors && !labelValidation.valid && (
+                    <p id="field-label-error" role="alert" className="text-xs text-red-400">{labelValidation.message}</p>
+                  )}
 
                   {/* Builder Save actions */}
                   <div className="flex justify-between items-center border-t border-white/5 pt-4">

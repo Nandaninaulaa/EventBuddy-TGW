@@ -38,3 +38,24 @@ export const getRoundRemaining = (deadlineMs, nowMs, extraSeconds = 0) => {
     totalSeconds: diff,
   };
 };
+
+const ROUND_WARNING_SECONDS = new Set([900, 300, 60]);
+
+/**
+ * Records a warning once for a specific round, returning true only when it
+ * should fire. Keep the map for the lifetime of the mounted live timer so
+ * revisiting a round or editing its deadline does not repeat its warnings.
+ */
+export const markRoundWarning = (marksByRound, roundId, totalSeconds) => {
+  if (!roundId || !ROUND_WARNING_SECONDS.has(totalSeconds)) return false;
+
+  let marks = marksByRound.get(roundId);
+  if (!marks) {
+    marks = new Set();
+    marksByRound.set(roundId, marks);
+  }
+
+  if (marks.has(totalSeconds)) return false;
+  marks.add(totalSeconds);
+  return true;
+};

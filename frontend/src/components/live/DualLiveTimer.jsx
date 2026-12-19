@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
-import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining } from "../../utils/roundCountdown";
+import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, markRoundWarning } from "../../utils/roundCountdown";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -24,6 +24,7 @@ const playChime = (frequency = 880, duration = 0.5) => {
 
 const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
+  const activeRoundId = activeRound?._id;
   const roundDeadlineMs = getRoundDeadlineMs(activeRound);
   // Start from the real time left so the first render does not flash 00:00:00
   // for a second before the interval below ticks.
@@ -33,7 +34,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [isPaused, setIsPaused] = useState(false);
   const [roundOverrideSeconds, setRoundOverrideSeconds] = useState(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const alertedMarks = useRef(new Set());
+  const alertedMarksByRound = useRef(new Map());
 
   // Socket.io sync listener
   useEffect(() => {
@@ -95,28 +96,27 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
       const diff = remaining.totalSeconds;
       setRoundRemaining(remaining);
 
-      if (!remaining.isEnded) {
-        // Warning alerts at 15m (900s), 5m (300s), 1m (60s)
-        if (soundEnabled) {
-          if (diff === 900 && !alertedMarks.current.has(900)) {
-            alertedMarks.current.add(900);
-            playChime(587, 0.4);
-            toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
-          } else if (diff === 300 && !alertedMarks.current.has(300)) {
-            alertedMarks.current.add(300);
-            playChime(659, 0.6);
-            toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
-          } else if (diff === 60 && !alertedMarks.current.has(60)) {
-            alertedMarks.current.add(60);
-            playChime(880, 1.0);
-            toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
-          }
+      // Record only configured warnings, independently for each round ID.
+      if (
+        !remaining.isEnded &&
+        soundEnabled &&
+        markRoundWarning(alertedMarksByRound.current, activeRoundId, diff)
+      ) {
+        if (diff === 900) {
+          playChime(587, 0.4);
+          toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
+        } else if (diff === 300) {
+          playChime(659, 0.6);
+          toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
+        } else if (diff === 60) {
+          playChime(880, 1.0);
+          toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
         }
       }
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [roundDeadlineMs, isPaused, roundOverrideSeconds, soundEnabled]);
+  }, [activeRoundId, roundDeadlineMs, isPaused, roundOverrideSeconds, soundEnabled]);
 
   // Organizer controls
   const handleTogglePause = () => {

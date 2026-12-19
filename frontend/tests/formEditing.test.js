@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { editableFields, formUpdate } from "../src/pages/formEditing.js";
+import { editableFields, formUpdate, validateFieldLabels } from "../src/pages/formEditing.js";
 
 test("edits use a separate copy, preserve version and omit unchanged fields", () => {
   const form = { __v: 3, fields: [{ _id: "key", label: "Choose", options: ["A"] }] };
@@ -22,4 +22,19 @@ test("organizers can close or publish, and archived forms have no mutation actio
   assert.match(render({ isPublished: true }), /Edit.*Close.*Archive/);
   assert.match(render({ isPublished: false }), /Edit.*Publish.*Archive/);
   assert.equal(render({ archivedAt: "2026-12-17" }), "");
+});
+
+test("rejects missing, whitespace-only, duplicate and reserved field labels", () => {
+  for (const labels of [["New Field", "New Field"], [" Name ", "Name"], ["", "Email"], ["   ", "Email"], ["constructor"], ["__proto__"]]) {
+    const result = validateFieldLabels(labels.map(label => ({ label })));
+    assert.equal(result.valid, false, labels.join(", "));
+    assert.ok(result.message);
+    assert.ok(result.invalidIndices.length);
+  }
+});
+
+test("accepts trimmed unique labels, matching server answer keys", () => {
+  assert.deepEqual(validateFieldLabels([{ label: " Name " }, { label: "Email" }]), {
+    valid: true, message: "", invalidIndices: [],
+  });
 });
