@@ -78,6 +78,7 @@ router.post(
   upload.single("file"),
   validateFileContent,
   async (req, res, next) => {
+    let roundKey = null;
     try {
       const event = await Event.findById(req.params.eventId);
       if (!event) {
@@ -107,31 +108,6 @@ router.post(
       if (!registration) {
         return next(
           new AppError("You must have a confirmed registration for this event before submitting.", 403)
-        );
-      }
-
-      // Check for existing submission for this team or participant
-      const existingSubmission = await Submission.findOne({
-        event: event._id,
-        $or: [
-          ...(registration._id ? [{ registration: registration._id }] : []),
-          { participant: req.user._id },
-          { participant: registration.participant },
-          { "teamMembers.email": req.user.email },
-          ...(registration.registrationType === "team"
-            ? [
-                { "teamMembers.email": { $in: registration.teamMembers.map(m => m.email) } }
-              ]
-            : [])
-        ]
-      });
-
-      if (existingSubmission) {
-        return next(
-          new AppError(
-            "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.",
-            400
-          )
         );
       }
 
@@ -167,6 +143,32 @@ router.post(
         if (round.submissionDeadline && new Date(round.submissionDeadline) < new Date()) {
           return next(new AppError("The submission deadline for this round has passed.", 400));
         }
+        roundKey = roundId;
+      }
+
+      // Submission cardinality: one submission per participant/team per round of an event.
+      // Submissions without a round are event-level: one per participant/team per event.
+      const duplicateSubmissionMessage = roundKey
+        ? "A submission already exists for this round from this team or competitor. Please delete the existing submission to upload a new one."
+        : "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.";
+      const existingSubmission = await Submission.findOne({
+        event: event._id,
+        round: roundKey,
+        $or: [
+          ...(registration._id ? [{ registration: registration._id }] : []),
+          { participant: req.user._id },
+          { participant: registration.participant },
+          { "teamMembers.email": req.user.email },
+          ...(registration.registrationType === "team"
+            ? [
+                { "teamMembers.email": { $in: registration.teamMembers.map(m => m.email) } }
+              ]
+            : [])
+        ]
+      });
+
+      if (existingSubmission) {
+        return next(new AppError(duplicateSubmissionMessage, 400));
       }
 
       // Upload file via storage service only after request validation succeeds
@@ -185,7 +187,7 @@ router.post(
           participant: req.user._id,
           registration: registration._id,
           track: trackId || null,
-          round: roundId || null,
+          round: roundKey,
           teamName: submissionTeamName,
           teamMembers: submissionTeamMembers,
           projectTitle,
@@ -204,12 +206,8 @@ router.post(
           console.error("Failed to clean up orphaned submission upload:", delErr?.message || delErr);
         });
         if (createErr?.code === 11000) {
-          return next(
-            new AppError(
-              "A submission already exists for this team or competitor. Please delete the existing submission to upload a new one.",
-              400
-            )
-          );
+          // Lost a uniqueness race for the same round (participant or registration index).
+          return next(new AppError(duplicateSubmissionMessage, 400));
         }
         throw createErr;
       }
@@ -245,7 +243,14 @@ router.post(
       });
     } catch (err) {
       if (err.code === 11000) {
-        return next(new AppError("You already have a submission for this event.", 400));
+        return next(
+          new AppError(
+            roundKey
+              ? "You already have a submission for this round."
+              : "You already have a submission for this event.",
+            400
+          )
+        );
       }
       next(err);
     }
