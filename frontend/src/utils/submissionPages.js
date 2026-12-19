@@ -10,3 +10,25 @@ export function mergeSubmissionPage(previous, data) {
   for (const row of data.submissions) rows.set(row._id, row);
   return [...rows.values()];
 }
+
+export async function loadMonitoringPage(api, eventId, page, previous) {
+  const [reg, sub] = await Promise.allSettled([
+    page === 1 ? api.get(`/registrations/event/${eventId}`) : Promise.resolve(null),
+    api.get(`/submissions/event/${eventId}`, { params: { page, limit: SUBMISSION_PAGE_SIZE } }),
+  ]);
+  const result = { registrationFailed: false, submissionFailed: false };
+  if (page === 1) {
+    if (reg.status === "fulfilled" && reg.value?.data?.success && Array.isArray(reg.value.data.registrations)) {
+      result.teams = reg.value.data.registrations;
+    } else result.registrationFailed = true;
+  }
+  try {
+    if (sub.status !== "fulfilled") throw sub.reason;
+    const data = sub.value.data;
+    result.rows = mergeSubmissionPage(previous, data);
+    result.pagination = { currentPage: data.currentPage, totalPages: data.totalPages, totalCount: data.totalCount };
+  } catch {
+    result.submissionFailed = true;
+  }
+  return result;
+}
