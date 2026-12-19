@@ -30,6 +30,7 @@ test("DualLiveTimer mounted browser integration with fake timers", { timeout: 12
     const bundle = await build({
       configFile: false,
       logLevel: "error",
+      define: { "process.env.NODE_ENV": JSON.stringify("production") },
       plugins: [{
         name: "round-timer-toast-spy",
         enforce: "pre",
@@ -52,16 +53,22 @@ test("DualLiveTimer mounted browser integration with fake timers", { timeout: 12
     const chunks = outputs.flatMap(output => output.output).filter(item => item.type === "chunk");
     assert.equal(chunks.length, 1, "expected a self-contained browser test bundle");
     const html = join(directory, "index.html");
-    await writeFile(html, "<!doctype html><html><body><script>" +
-      chunks[0].code.replace(/<\/script/gi, "<\\/script") + "</script></body></html>");
+    await writeFile(join(directory, "bundle.js"), chunks[0].code);
+    await writeFile(html, `<!doctype html><html><body>
+      <pre id="round-test-error"></pre>
+      <script>window.addEventListener("error", event => {
+        document.getElementById("round-test-error").textContent = encodeURIComponent(event.message + " " + (event.error?.stack || ""));
+      });</script>
+      <script src="bundle.js"></script></body></html>`);
     const { stdout, stderr } = await exec(browser, [
       "--headless", "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
       "--no-first-run", "--no-default-browser-check",
       "--user-data-dir=" + join(directory, "profile"),
-      "--dump-dom", pathToFileURL(html).href,
+      "--virtual-time-budget=5000", "--dump-dom", pathToFileURL(html).href,
     ], { timeout: 60000, maxBuffer: 16 * 1024 * 1024 });
     const match = stdout.match(/<pre id="round-test-results">([^<]+)<\/pre>/);
-    assert.ok(match, "browser did not complete integration scenarios: " + stderr.slice(-2000));
+    const error = stdout.match(/<pre id="round-test-error">([^<]*)<\/pre>/);
+    assert.ok(match, "browser did not complete integration scenarios: " + (error?.[1] ? decodeURIComponent(error[1]) : stderr.slice(-2000)));
     const results = JSON.parse(decodeURIComponent(match[1]));
     assert.equal(results.length, 5, "all integration scenarios must execute");
     for (const result of results) {
