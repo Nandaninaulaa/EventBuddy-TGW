@@ -159,13 +159,16 @@ function startServer() {
     .connect(MONGO_URI)
     .then(async () => {
       await socketServer.redisReady;
+      // The round-scoped unique indexes are the final guard against duplicate submissions,
+      // so a failed migration must stop startup before any request is accepted.
+      let droppedLegacyIndexes;
       try {
-        const { droppedLegacyIndexes } = await migrateSubmissionUniqueIndexes();
-        if (droppedLegacyIndexes.length) {
-          console.log(`[Startup] Replaced legacy one-submission-per-event indexes (${droppedLegacyIndexes.join(", ")}) with round-scoped indexes.`);
-        }
+        ({ droppedLegacyIndexes } = await migrateSubmissionUniqueIndexes());
       } catch (indexErr) {
-        console.error("[Startup] Submission index migration failed:", indexErr?.message || indexErr);
+        throw new Error(`[FATAL] Submission index migration failed; refusing to start: ${indexErr?.message || indexErr}`, { cause: indexErr });
+      }
+      if (droppedLegacyIndexes.length) {
+        console.log(`[Startup] Replaced legacy one-submission-per-event indexes (${droppedLegacyIndexes.join(", ")}) with round-scoped indexes.`);
       }
       startRoundLifecycle(socketServer);
       console.log("Connected successfully to MongoDB Atlas.");
