@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef } from "react";
+import { manageModalFocus } from "./modalFocus.js";
 import { X } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
@@ -11,31 +12,7 @@ const Modal = ({ isOpen, onClose, title, children }) => {
   useEffect(() => {
     if (!isOpen || !dialogRef.current) return;
     const dialog = dialogRef.current;
-    const previous = document.activeElement;
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const controls = () => [...dialog.querySelectorAll('button, a[href], input:not([type="hidden"]), select, textarea, [tabindex]')]
-      .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && el.getClientRects().length && getComputedStyle(el).visibility === "visible");
-    (controls()[0] || dialog).focus();
-    const keydown = event => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeRef.current();
-      } else if (event.key === "Tab") {
-        const items = controls();
-        const index = items.indexOf(document.activeElement);
-        if (!items.length || index < 0 || (event.shiftKey ? index === 0 : index === items.length - 1)) {
-          event.preventDefault();
-          (items[event.shiftKey ? items.length - 1 : 0] || dialog).focus();
-        }
-      }
-    };
-    document.addEventListener("keydown", keydown);
-    return () => {
-      document.removeEventListener("keydown", keydown);
-      document.body.style.overflow = overflow;
-      if (previous?.isConnected) previous.focus();
-    };
+    return manageModalFocus(dialog, () => closeRef.current());
   }, [isOpen]);
 
   return (
