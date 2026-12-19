@@ -3,6 +3,7 @@ import {
   Users, Search, Filter, Mail, CheckCircle2, Clock, X,
   ExternalLink, MessageSquare, Send, ShieldAlert, Eye, FileText
 } from "lucide-react";
+import { findRegistrationSubmission } from "../../utils/teamSubmissions.js";
 import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
@@ -79,7 +80,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   const filteredTeams = teams.filter((t) => {
     const name = (t.teamName || t.participant?.name || "").toLowerCase();
     const matchesSearch = name.includes(searchQuery.toLowerCase());
-    const hasSubmission = submissions.some(s => s.submittedBy?._id === t.participant?._id || s.teamName === t.teamName);
+    const hasSubmission = Boolean(findRegistrationSubmission(t, submissions));
 
     if (!matchesSearch) return false;
     if (statusFilter === "submitted") return hasSubmission;
@@ -161,7 +162,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             ) : (
               filteredTeams.map((team) => {
                 const isSolo = team.registrationType === "solo";
-                const sub = submissions.find(s => s.submittedBy?._id === team.participant?._id || s.teamName === team.teamName);
+                const sub = findRegistrationSubmission(team, submissions);
 
                 return (
                   <div
@@ -303,7 +304,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             <div className="flex items-center justify-between border-b border-white/10 pb-3">
               <div>
                 <h4 className="text-base font-bold text-white">{previewSubmission.projectTitle}</h4>
-                <p className="text-xs text-slate-400 font-mono">By {previewSubmission.submittedBy?.name}</p>
+                <p className="text-xs text-slate-400 font-mono">By {previewSubmission.participant?.name || "Unknown participant"}</p>
               </div>
               <button onClick={() => setPreviewSubmission(null)} className="text-slate-400 hover:text-white">
                 <X className="h-5 w-5" />
