@@ -5,6 +5,7 @@ import {
   getRoundDeadlineMs,
   getRoundRemaining,
   markRoundWarning,
+  collectRoundWarnings,
 } from "../src/utils/roundCountdown.js";
 
 // Shaped like a Round document returned by GET /api/rounds/event/:eventId.
@@ -141,5 +142,45 @@ describe("round warning history", () => {
     assert.equal(markRoundWarning(marksByRound, undefined, 900), false);
     assert.equal(marksByRound.size, 0);
     assert.equal(markRoundWarning(marksByRound, round._id, 900), true);
+  });
+});
+
+describe("round warning threshold crossings", () => {
+  test("delayed callbacks cross all three warning thresholds without exact ticks", () => {
+    const marks = new Map();
+    const deadline = 2000000;
+    const secondsAt = now => getRoundRemaining(deadline, now).totalSeconds;
+    for (const [before, after, threshold] of [[901, 898, 900], [301, 297, 300], [61, 58, 60]]) {
+      assert.deepEqual(collectRoundWarnings(marks, "round", secondsAt(deadline - before * 1000), secondsAt(deadline - after * 1000)), [threshold]);
+    }
+  });
+
+  test("background resume catches multiple crossed marks once", () => {
+    const marks = new Map();
+    assert.deepEqual(collectRoundWarnings(marks, "round", 901, 58), [900, 300, 60]);
+    assert.deepEqual(collectRoundWarnings(marks, "round", 901, 58), []);
+    assert.deepEqual(collectRoundWarnings(marks, "round", 58, 57), []);
+  });
+
+  test("mounting below a threshold does not replay it", () => {
+    const marks = new Map();
+    assert.deepEqual(collectRoundWarnings(marks, "round", 250, 250), []);
+    assert.deepEqual(collectRoundWarnings(marks, "round", 250, 249), []);
+    assert.deepEqual(collectRoundWarnings(marks, "round", 249, 59), [60]);
+  });
+
+  test("extensions and revisiting rounds do not repeat warnings", () => {
+    const marks = new Map();
+    assert.deepEqual(collectRoundWarnings(marks, "a", 901, 899), [900]);
+    assert.deepEqual(collectRoundWarnings(marks, "a", 899, 1000), []);
+    assert.deepEqual(collectRoundWarnings(marks, "a", 1000, 899), []);
+    assert.deepEqual(collectRoundWarnings(marks, "b", 1000, 899), [900]);
+  });
+
+  test("expired rounds and missing identities do not emit warnings", () => {
+    const marks = new Map();
+    assert.deepEqual(collectRoundWarnings(marks, "a", 901, 0), []);
+    assert.deepEqual(collectRoundWarnings(marks, undefined, 901, 899), []);
+    assert.deepEqual(collectRoundWarnings(marks, "a", undefined, 899), []);
   });
 });
