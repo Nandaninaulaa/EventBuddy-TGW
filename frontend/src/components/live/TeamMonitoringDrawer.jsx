@@ -1,9 +1,10 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Users, Search, Filter, Mail, CheckCircle2, Clock, X,
   ExternalLink, MessageSquare, Send, ShieldAlert, Eye, FileText
 } from "lucide-react";
 import { findRegistrationSubmission } from "../../utils/teamSubmissions.js";
+import { sendTeamMessage } from "../../utils/teamMessage.js";
 import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
@@ -18,6 +19,8 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   const [selectedTeam, setSelectedTeam] = useState(null);
   const [directMessage, setDirectMessage] = useState("");
   const [isSendingMsg, setIsSendingMsg] = useState(false);
+
+  const pendingSend = useRef(false);
 
   // Submission Preview Modal
   const [previewSubmission, setPreviewSubmission] = useState(null);
@@ -51,27 +54,25 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
 
   const handleSendTeamMessage = async (e) => {
     e.preventDefault();
-    if (!directMessage.trim() || !selectedTeam) return;
+    if (!directMessage.trim() || !selectedTeam || pendingSend.current) return;
 
+    pendingSend.current = true;
     setIsSendingMsg(true);
     try {
-      // Broadcast direct notification to event room targeted to team members
-      if (socket) {
-        socket.emit("announcement_push", {
-          eventId,
-          title: `Direct Note for ${selectedTeam.teamName || selectedTeam.participant?.name}`,
-          body: directMessage.trim(),
-          priority: "urgent",
-          targetTeamId: selectedTeam._id,
-        });
-      }
-
-      toast.success(`Message sent to ${selectedTeam.teamName || "Team"}!`);
+      await sendTeamMessage(socket, {
+        eventId,
+        title: `Direct Note for ${selectedTeam.teamName || selectedTeam.participant?.name}`,
+        body: directMessage.trim(),
+        priority: "urgent",
+        targetTeamId: selectedTeam._id,
+      });
+      toast.success("Message accepted by server.");
       setDirectMessage("");
       setSelectedTeam(null);
     } catch (err) {
-      toast.error("Failed to send message.");
+      toast.error(err.message || "Failed to send message.");
     } finally {
+      pendingSend.current = false;
       setIsSendingMsg(false);
     }
   };
@@ -209,6 +210,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
                           </button>
                         )}
                         <button
+                          disabled={isSendingMsg}
                           onClick={() => setSelectedTeam(team)}
                           className="p-2 bg-secondary/15 hover:bg-secondary/25 text-secondary border border-secondary/30 rounded-xl text-xs font-bold"
                           title="Direct Message"
@@ -261,7 +263,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
               <h4 className="text-sm font-bold text-white">
                 Message {selectedTeam.teamName || selectedTeam.participant?.name}
               </h4>
-              <button onClick={() => setSelectedTeam(null)} className="text-slate-400 hover:text-white">
+              <button disabled={isSendingMsg} onClick={() => setSelectedTeam(null)} className="text-slate-400 hover:text-white">
                 <X className="h-4 w-4" />
               </button>
             </div>
@@ -269,6 +271,7 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             <form onSubmit={handleSendTeamMessage} className="space-y-3">
               <textarea
                 rows={4}
+                disabled={isSendingMsg}
                 required
                 value={directMessage}
                 onChange={(e) => setDirectMessage(e.target.value)}
