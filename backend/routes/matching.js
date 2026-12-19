@@ -2,7 +2,7 @@ const express = require("express");
 const router = express.Router();
 const TeamRequest = require("../models/TeamRequest");
 const Event = require("../models/Event");
-const Registration = require("../models/Registration");
+const { hasMatchingEligibility, filterEligibleSeekers } = require("../utils/matchingEligibility");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
@@ -21,17 +21,7 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      // Verify participant is registered
-      const registration = await Registration.findOne({
-        event: event._id,
-        $or: [
-          { participant: req.user._id },
-          { "teamMembers.email": req.user.email }
-        ],
-        status: "registered",
-      });
-
-      if (!registration) {
+      if (!(await hasMatchingEligibility(event._id, req.user))) {
         return next(new AppError("You must be registered for this event to seek teammates.", 403));
       }
 
@@ -95,12 +85,13 @@ router.get(
   protect,
   async (req, res, next) => {
     try {
-      const seekers = await TeamRequest.find({
+      const requests = await TeamRequest.find({
         event: req.params.eventId,
         status: "seeking",
       })
         .populate("participant", "name email avatar")
         .sort({ createdAt: -1 });
+      const seekers = await filterEligibleSeekers(req.params.eventId, requests);
 
       res.status(200).json({
         success: true,
@@ -121,6 +112,10 @@ router.post(
   authorize("participant"),
   async (req, res, next) => {
     try {
+      if (!(await hasMatchingEligibility(req.params.eventId, req.user))) {
+        return next(new AppError("You must be registered for this event to request teammates.", 403));
+      }
+
       // Get current user's team request
       const myRequest = await TeamRequest.findOne({
         event: req.params.eventId,
@@ -133,11 +128,12 @@ router.post(
       }
 
       // Get all other seekers
-      const allSeekers = await TeamRequest.find({
+      const requests = await TeamRequest.find({
         event: req.params.eventId,
         status: "seeking",
         participant: { $ne: req.user._id }
       }).populate("participant", "name email");
+      const allSeekers = await filterEligibleSeekers(req.params.eventId, requests);
 
       if (allSeekers.length === 0) {
         return res.status(200).json({
