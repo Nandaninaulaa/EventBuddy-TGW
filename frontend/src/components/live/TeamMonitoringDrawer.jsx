@@ -9,10 +9,11 @@ import api from "../../services/api";
 import { toast } from "react-hot-toast";
 
 import SubmissionLoadMore from "../features/SubmissionLoadMore";
-import { mergeSubmissionPage, SUBMISSION_PAGE_SIZE } from "../../utils/submissionPages.js";
+import { loadMonitoringPage } from "../../utils/submissionPages.js";
 
 const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose }) => {
   const [teams, setTeams] = useState([]);
+  const [registrationFailed, setRegistrationFailed] = useState(false);
   const [submissions, setSubmissions] = useState([]);
   const [pagination, setPagination] = useState({ currentPage: 0, totalPages: 0, totalCount: 0 });
   const [loadingMore, setLoadingMore] = useState(false);
@@ -35,6 +36,8 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
   useEffect(() => {
     if (isOpen && eventId) {
       setTeams([]);
+      setRegistrationFailed(false);
+      setStatusFilter("all");
       setSubmissions([]);
       setPagination({ currentPage: 0, totalPages: 0, totalCount: 0 });
       setSelectedTeam(null);
@@ -49,17 +52,16 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
     setLoadingMore(true);
     if (page === 1) setIsLoading(true);
     try {
-      const [regRes, subRes] = await Promise.all([
-        page === 1 ? api.get(`/registrations/event/${eventId}`) : Promise.resolve(null),
-        api.get(`/submissions/event/${eventId}`, { params: { page, limit: SUBMISSION_PAGE_SIZE } }),
-      ]);
+      const result = await loadMonitoringPage(api, eventId, page, submissions);
       if (request !== requestRef.current) return;
-      if (regRes && !regRes.data.success) throw new Error("Failed to load teams");
-      const data = subRes.data;
-      const rows = mergeSubmissionPage(page === 1 ? [] : submissions, data);
-      if (regRes) setTeams(regRes.data.registrations || []);
-      setSubmissions(rows);
-      setPagination({ currentPage: data.currentPage, totalPages: data.totalPages, totalCount: data.totalCount });
+      if (page === 1) setRegistrationFailed(result.registrationFailed);
+      if (result.teams) setTeams(result.teams);
+      if (result.rows) {
+        setSubmissions(result.rows);
+        setPagination(result.pagination);
+      }
+      if (result.registrationFailed) toast.error("Failed to load registrations. Submissions remain available.");
+      if (result.submissionFailed) toast.error("Failed to load submissions. Please retry.");
     } catch (err) {
       if (request === requestRef.current) toast.error("Failed to load team monitoring data. Please retry.");
     } finally {
@@ -178,6 +180,16 @@ const TeamMonitoringDrawer = ({ eventId, isOrganizer, socket, isOpen, onClose })
             {isLoading ? (
               <div className="flex justify-center py-16">
                 <div className="h-8 w-8 animate-spin rounded-full border-4 border-secondary border-t-transparent" />
+              </div>
+            ) : registrationFailed ? (
+              <div className="space-y-3">
+                <p role="status">Registrations unavailable. Showing loaded submissions instead.</p>
+                <button type="button" disabled={loadingMore} onClick={() => fetchTeamsAndSubmissions(1)}>Retry registrations and submissions</button>
+                {submissions.map(sub => (
+                  <button key={sub._id} type="button" className="block w-full text-left p-3 border border-white/10 rounded-xl" onClick={() => setPreviewSubmission(sub)}>
+                    {sub.projectName || sub.title || sub.teamName || "Submission"} — Preview deliverable
+                  </button>
+                ))}
               </div>
             ) : filteredTeams.length === 0 ? (
               <div className="text-center py-16 border border-dashed border-white/10 rounded-2xl">
