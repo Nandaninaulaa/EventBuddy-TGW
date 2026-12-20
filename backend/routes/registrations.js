@@ -15,6 +15,24 @@ const {
   runInEventTransaction,
 } = require("../utils/waitlistService");
 
+/**
+ * Returns why an event cannot take registrations right now, or null when it is open.
+ * Shared by new registrations and team invitation acceptance so both apply the same
+ * lifecycle and registration-window rules.
+ */
+function getRegistrationClosedReason(event, now = new Date()) {
+  if (!event) return "This event no longer exists.";
+  if (event.status === "cancelled") return "This event has been cancelled.";
+  if (event.status !== "published") return "This event workspace is not accepting registrations.";
+  if (event.registrationStart && new Date(event.registrationStart) > now) {
+    return "Registration period has not opened yet.";
+  }
+  if (event.registrationEnd && new Date(event.registrationEnd) < now) {
+    return "Registration period has concluded.";
+  }
+  return null;
+}
+
 async function notifyRegistrationStatus(registration, eventTitle, promoted = false) {
   const teamRecipients =
     registration.registrationType === "team" && Array.isArray(registration.teamMembers)
@@ -80,16 +98,9 @@ router.post(
         return next(new AppError("Event not found.", 404));
       }
 
-      if (event.status !== "published") {
-        return next(new AppError("This event workspace is not accepting registrations.", 400));
-      }
-
-      const now = new Date();
-      if (event.registrationStart && new Date(event.registrationStart) > now) {
-        return next(new AppError("Registration period has not opened yet.", 400));
-      }
-      if (event.registrationEnd && new Date(event.registrationEnd) < now) {
-        return next(new AppError("Registration period has concluded.", 400));
+      const closedReason = getRegistrationClosedReason(event);
+      if (closedReason) {
+        return next(new AppError(closedReason, 400));
       }
 
       // Capacity is reserved atomically below; full events accept waitlist entries.
@@ -500,6 +511,14 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
         );
         if (!currentMember || currentMember.status !== "pending") {
           return { error: "You have already responded to this invitation." };
+        }
+
+        // Revalidate the event inside the transaction: an invitation must not complete a
+        // registration (reserve a seat or join the waitlist) once the event has closed.
+        const currentEvent = await Event.findById(current.event).session(session);
+        const closedReason = getRegistrationClosedReason(currentEvent);
+        if (closedReason) {
+          return { error: `This invitation can no longer be accepted. ${closedReason}` };
         }
 
         currentMember.status = "accepted";

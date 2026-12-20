@@ -255,4 +255,35 @@ describe("Event registration capacity", { skip: !mongoUri && "Set TEST_MONGO_URI
     assert.equal((await Registration.findById(soloOverflow.body.registration._id)).status, "registered");
     assert.equal((await Event.findById(event._id)).registeredParticipantCount, 1);
   });
+
+  // Issue #172: a pending invitation must not complete a registration after the event closes.
+  for (const { label, close, index } of [
+    { label: "the event is cancelled", close: { status: "cancelled" }, index: 7 },
+    { label: "registrationEnd has passed", close: { registrationEnd: new Date(Date.now() - 60 * 1000) }, index: 8 },
+  ]) {
+    test(`accepting a pending invitation after ${label} neither registers nor waitlists the team`, async () => {
+      const event = await createEvent(2);
+      const pending = await request(event, participants[0], { payload: teamFor(index) });
+      assert.equal(pending.status, 201);
+      assert.equal(pending.body.registration.status, "pending");
+      const registrationId = pending.body.registration._id;
+
+      // Bypass schema validators so the window can close after registration opened.
+      await Event.collection.updateOne({ _id: event._id }, { $set: close });
+
+      const params = new URLSearchParams({ email: `teammate-${index}@example.test`, action: "accept" });
+      const response = await fetch(`${baseUrls[0]}/invitation/${registrationId}/respond?${params}`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(10000),
+      });
+      const location = new URL(response.headers.get("location"));
+      assert.equal(location.searchParams.get("status"), "error");
+      assert.match(location.searchParams.get("message"), /This invitation can no longer be accepted\./);
+
+      const registration = await Registration.findById(registrationId);
+      assert.equal(registration.status, "pending");
+      assert.equal(registration.teamMembers[1].status, "pending");
+      assert.equal((await Event.findById(event._id)).registeredParticipantCount, null);
+    });
+  }
 });
