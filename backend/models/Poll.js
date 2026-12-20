@@ -71,7 +71,7 @@ PollSchema.statics.castVote = function (poll, userId, optionId) {
       channel: poll.channel,
       isClosed: false,
       "options.id": optionId,
-      $or: [{ expiresAt: null }, { expiresAt: { $gte: new Date() } }],
+      $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
     },
     [{
       $set: {
