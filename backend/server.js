@@ -13,6 +13,7 @@ const passport = require("./utils/passport");
 const { startRoundLifecycle } = require("./utils/roundLifecycle");
 const { initSocket } = require("./socket");
 const { UPLOADS_DIRECTORY } = require("./utils/localStoragePaths");
+const { migrateSubmissionUniqueIndexes } = require("./utils/submissionIndexes");
 
 const app = express();
 
@@ -86,6 +87,7 @@ app.use("/api/forms", require("./routes/forms"));
 app.use("/api/email-scheduler", require("./routes/emailScheduler"));
 app.use("/api/matching", require("./routes/matching"));
 app.use("/api/admin", require("./routes/admin"));
+app.use("/api/scheduling", require("./routes/scheduling"));
 app.use("/api/rounds", require("./routes/rounds"));
 app.use("/api/announcements", require("./routes/announcements"));
 app.use("/api/community", require("./routes/community"));
@@ -158,6 +160,17 @@ function startServer() {
     .connect(MONGO_URI)
     .then(async () => {
       await socketServer.redisReady;
+      // The round-scoped unique indexes are the final guard against duplicate submissions,
+      // so a failed migration must stop startup before any request is accepted.
+      let droppedLegacyIndexes;
+      try {
+        ({ droppedLegacyIndexes } = await migrateSubmissionUniqueIndexes());
+      } catch (indexErr) {
+        throw new Error(`[FATAL] Submission index migration failed; refusing to start: ${indexErr?.message || indexErr}`, { cause: indexErr });
+      }
+      if (droppedLegacyIndexes.length) {
+        console.log(`[Startup] Replaced legacy one-submission-per-event indexes (${droppedLegacyIndexes.join(", ")}) with round-scoped indexes.`);
+      }
       startRoundLifecycle(socketServer);
       console.log("Connected successfully to MongoDB Atlas.");
       server.listen(PORT, () => {
