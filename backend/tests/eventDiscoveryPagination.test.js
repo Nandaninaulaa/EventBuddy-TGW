@@ -178,3 +178,28 @@ describe("Public event discovery pagination and track counts (#115)", () => {
     assert.deepEqual(builder.skip.mock.calls[0].arguments, [5]);
   });
 });
+
+ describe("Discovery filters (#155)", () => {
+  for (const status of ["Published", "Ongoing", "Completed", "All"]) {
+    test("normalizes category and status: " + status, async (t) => {
+      const { find, countDocuments } = mockDiscoveryQueries(t);
+      const res = await invokeDiscovery({ category: "Hackathon", status });
+      assert.equal(res.status, 200);
+      const expected = { visibility: "public", category: { $eq: "hackathon" }, status: status === "All" ? { $in: ["published", "ongoing", "completed"] } : status.toLowerCase() };
+      assert.deepEqual(find.mock.calls[0].arguments[0], expected);
+      assert.deepEqual(countDocuments.mock.calls[0].arguments[0], expected);
+    });
+  }
+  test("All category omits category restriction", async (t) => {
+    const { find } = mockDiscoveryQueries(t);
+    assert.equal((await invokeDiscovery({ category: "All" })).status, 200);
+    assert.deepEqual(find.mock.calls[0].arguments[0], { visibility: "public", status: "published" });
+  });
+  for (const query of [{ status: "Draft" }, { status: "Cancelled" }, { status: "unknown" }, { category: "unknown" }, { category: ["Hackathon"] }]) {
+    test("rejects invalid filter " + JSON.stringify(query), async (t) => {
+      const { find } = mockDiscoveryQueries(t);
+      assert.equal((await invokeDiscovery(query)).status, 400);
+      assert.equal(find.mock.callCount(), 0);
+    });
+  }
+});
