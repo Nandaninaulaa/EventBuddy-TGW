@@ -433,6 +433,103 @@ describe("Registration lifecycle integration tests", () => {
     assert.equal(emailCalls.registration.length, 2);
   });
 
+  async function createPendingTeamInvitation(teamName) {
+    const created = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+      method: "POST",
+      headers: headersFor("user-lead"),
+      body: JSON.stringify({
+        registrationType: "team",
+        teamName,
+        teamMembers: [{ name: "Team Member", email: "member@example.test" }],
+      }),
+    });
+    assert.equal(created.status, 201);
+    return registrations[0];
+  }
+
+  // Issue #172: an invitation must not complete a registration after the event has closed.
+  for (const { label, close, message } of [
+    {
+      label: "the event is cancelled",
+      close: () => { event.status = "cancelled"; },
+      message: /This invitation can no longer be accepted\. This event has been cancelled\./,
+    },
+    {
+      label: "the registration window has ended",
+      close: () => { event.registrationEnd = new Date(Date.now() - 60 * 1000); },
+      message: /This invitation can no longer be accepted\. Registration period has concluded\./,
+    },
+    {
+      label: "the event is no longer published",
+      close: () => { event.status = "completed"; },
+      message: /This invitation can no longer be accepted\. This event workspace is not accepting registrations\./,
+    },
+  ]) {
+    test(`rejects accepting a pending invitation after ${label} without registering or waitlisting`, async () => {
+      const registration = await createPendingTeamInvitation("Closed Team");
+      const statusBefore = registration.status;
+      const { status, registrationEnd } = event;
+      try {
+        close();
+        const response = await fetch(
+          `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=accept`,
+          { redirect: "manual" }
+        );
+        const location = new URL(response.headers.get("location"));
+
+        assert.equal(response.status, 302);
+        assert.equal(location.pathname, "/invitation-response");
+        assert.equal(location.searchParams.get("status"), "error");
+        assert.match(location.searchParams.get("message"), message);
+        assert.equal(registrations[0].teamMembers[1].status, "pending");
+        assert.equal(registrations[0].status, statusBefore);
+        assert.notEqual(registrations[0].status, "registered");
+        assert.notEqual(registrations[0].status, "waitlisted");
+        assert.equal(event.registeredParticipantCount, undefined, "no seats are reserved");
+        assert.equal(emailCalls.registration.length, 0);
+      } finally {
+        event.status = status;
+        event.registrationEnd = registrationEnd;
+      }
+    });
+  }
+
+  test("still accepts a pending invitation while the registration window is open", async () => {
+    const registration = await createPendingTeamInvitation("Open Team");
+    const { registrationEnd } = event;
+    try {
+      event.registrationEnd = new Date(Date.now() + 60 * 60 * 1000);
+      const response = await fetch(
+        `${baseUrl}/api/registrations/invitation/${registration._id}/respond?email=member%40example.test&action=accept`,
+        { redirect: "manual" }
+      );
+
+      assert.match(response.headers.get("location"), /status=confirmed/);
+      assert.equal(registrations[0].status, "registered");
+    } finally {
+      event.registrationEnd = registrationEnd;
+    }
+  });
+
+  test("new registrations for a cancelled event report the cancellation", async () => {
+    const { status } = event;
+    try {
+      event.status = "cancelled";
+      const response = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
+        method: "POST",
+        headers: headersFor("user-lead"),
+        body: JSON.stringify({ registrationType: "solo" }),
+      });
+      const body = await response.json();
+
+      assert.equal(response.status, 400);
+      assert.equal(body.message, "This event has been cancelled.");
+      assert.equal(registrations.length, 0);
+    } finally {
+      event.status = status;
+    }
+  });
+
   test("declining a team invitation cancels the registration and notifies leader and organizer", async () => {
     const created = await fetch(`${baseUrl}/api/registrations/event/event-1`, {
       method: "POST",

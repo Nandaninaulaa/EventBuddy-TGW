@@ -351,27 +351,23 @@ test("cancellation cannot change an email after a dispatcher has claimed it", as
 });
 
 
-test("dispatcher sends the authored HTML without unsafe regex text conversion", async () => {
-  const model = createInMemoryModel(scheduledEmail({
-    htmlContent: "<p>Hello <strong>there</strong></p>",
-  }));
-  let payload;
-  const dispatcher = createScheduledEmailDispatcher({
-    model,
-    resolveRecipients: async () => [recipients[0]],
-    sendMail: async (message) => {
-      payload = message;
-    },
-    heartbeatIntervalMs: 60_000,
-  });
-
-  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", {
-    source: "manual",
-  });
-
-  assert.equal(result.scheduledEmail.status, "sent");
-  assert.equal(payload.html, "<p>Hello <strong>there</strong></p>");
-  assert.equal(Object.hasOwn(payload, "text"), false);
+test("manual and cron dispatch preserve subject and HTML and generate identical readable text", async () => {
+  const htmlContent = "<p>Hello <strong>there</strong> &amp; welcome.</p><p>Second line<br>Third line</p>";
+  const payloads = [];
+  for (const source of ["manual", "cron"]) {
+    const dispatcher = createScheduledEmailDispatcher({
+      model: createInMemoryModel(scheduledEmail({ htmlContent })),
+      resolveRecipients: async () => [recipients[0]],
+      sendMail: async message => payloads.push(message),
+    });
+    const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", { source });
+    assert.equal(result.scheduledEmail.status, "sent");
+  }
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[0], payloads[1]);
+  assert.equal(payloads[0].subject, "Event reminder");
+  assert.equal(payloads[0].html, htmlContent);
+  assert.equal(payloads[0].text, "Hello there & welcome.\n\nSecond line\nThird line");
 });
 
 test("empty audience ends as no_recipients instead of a successful send", async () => {
