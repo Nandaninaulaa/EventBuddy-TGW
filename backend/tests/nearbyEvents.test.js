@@ -164,3 +164,14 @@ describe("Nearby Events Coordinate Filtering & Validation (#31)", () => {
     assert.equal(find.mock.callCount(), 0);
   });
 });
+
+ test("nearby All filters include only public lifecycle states (#155)", async (t) => {
+  const builder = { sort: () => builder, limit: () => builder, populate: () => builder, lean: async () => [] };
+  const find = t.mock.method(Event, "find", () => builder);
+  assert.equal((await invokeNearby({ category: "all", status: "all" })).status, 200);
+  assert.deepEqual(find.mock.calls[0].arguments[0], { visibility: "public", status: { $in: ["published", "ongoing", "completed"] } });
+  for (const status of ["draft", "cancelled", "unknown"]) {
+    assert.equal((await invokeNearby({ status })).status, 400);
+  }
+  assert.equal(find.mock.callCount(), 1);
+});
