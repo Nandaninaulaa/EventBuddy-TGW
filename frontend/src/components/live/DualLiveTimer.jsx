@@ -1,8 +1,8 @@
 import { subscribeTimer } from "../../utils/timerSnapshot";
-import { getRoundDeadlineMs, getRoundRemaining, EMPTY_ROUND_REMAINING, markRoundWarning } from "../../utils/roundCountdown";
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
+import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings } from "../../utils/roundCountdown";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -28,6 +28,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [now, setNow] = useState(Date.now);
   const [snapshot, setSnapshot] = useState(null);
   const eventId = event?._id;
+  const displayRoundId = activeRound?._id;
   const roundId = activeRound?.status === "active" ? activeRound._id : null;
   const timer = roundId && snapshot?.roundId === roundId && snapshot.eventId === eventId
     ? snapshot : null;
@@ -38,7 +39,8 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const roundRemaining = deadline === null ? EMPTY_ROUND_REMAINING
     : getRoundRemaining(deadline + offsetMs, pausedAt ?? now);
   const [soundEnabled, setSoundEnabled] = useState(true);
-  const alertedMarks = useRef(new Map());
+  const alertedMarksByRound = useRef(new Map());
+  const previousTick = useRef(null);
 
   useEffect(() => {
     setSnapshot(null);
@@ -72,26 +74,55 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
 
   // Round Level Countdown
   useEffect(() => {
-    if (deadline === null || isPaused) return;
-    setNow(Date.now());
-    const interval = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(interval);
-  }, [deadline, isPaused, roundId]);
-
-  useEffect(() => {
-    const diff = roundRemaining.totalSeconds;
-    if (!soundEnabled || isPaused || !markRoundWarning(alertedMarks.current, roundId, diff)) return;
-    if (diff === 900) {
-      playChime(587, 0.4);
-      toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
-    } else if (diff === 300) {
-      playChime(659, 0.6);
-      toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
-    } else {
-      playChime(784, 0.8);
-      toast("1 minute remaining!", { icon: "🔥" });
+    if (deadline === null) {
+      previousTick.current = null;
+      return;
     }
-  }, [roundRemaining.totalSeconds, roundId, soundEnabled, isPaused]);
+
+    const readRemaining = time => getRoundRemaining(deadline + offsetMs, time);
+    const initial = readRemaining(pausedAt ?? Date.now());
+    const scheduleKey = JSON.stringify([displayRoundId, deadline, offsetMs]);
+    if (previousTick.current?.key !== scheduleKey) {
+      previousTick.current = { key: scheduleKey, seconds: initial.totalSeconds };
+    }
+
+    const tick = () => {
+      if (isPaused) return;
+      const time = Date.now();
+      const remaining = readRemaining(time);
+      const previous = previousTick.current.seconds;
+      previousTick.current.seconds = remaining.totalSeconds;
+      setNow(time);
+
+      const warnings = collectRoundWarnings(
+        alertedMarksByRound.current, displayRoundId, previous, remaining.totalSeconds
+      );
+      if (!soundEnabled) return;
+      for (const threshold of warnings) {
+        if (threshold === 900) {
+          playChime(587, 0.4);
+          toast("⚠️ 15 minutes remaining in current round!", { icon: "⏰" });
+        } else if (threshold === 300) {
+          playChime(659, 0.6);
+          toast("⚠️ 5 minutes remaining! Finalize your deliverables.", { icon: "🚨" });
+        } else if (threshold === 60) {
+          playChime(880, 1.0);
+          toast("🚨 1 MINUTE REMAINING!", { icon: "🔥" });
+        }
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [displayRoundId, deadline, isPaused, pausedAt, offsetMs, soundEnabled]);
 
   const control = (action, extraMinutes) => {
     if (!socket?.connected || !timer) return;
