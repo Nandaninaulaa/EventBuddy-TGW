@@ -268,17 +268,18 @@ router.get("/", async (req, res, next) => {
       return next(new AppError("Invalid status. Must be published, ongoing, or completed.", 400));
     }
 
-    if (category && category !== "all" && !PUBLIC_DISCOVERY_CATEGORIES.has(category)) {
+    const normalizedCategory = category?.toLowerCase();
+    if (normalizedCategory && normalizedCategory !== "all" && !PUBLIC_DISCOVERY_CATEGORIES.has(normalizedCategory)) {
       return next(new AppError("Invalid category.", 400));
     }
 
     const query = {
-      status: normalizedStatus && normalizedStatus !== "all" ? normalizedStatus : "published",
+      status: normalizedStatus === "all" ? { $in: ["published", "ongoing", "completed"] } : normalizedStatus || "published",
       visibility: "public",
     };
 
-    if (category && category !== "all") {
-      query.category = { $eq: category };
+    if (normalizedCategory && normalizedCategory !== "all") {
+      query.category = { $eq: normalizedCategory };
     }
 
     if (search) {
@@ -376,13 +377,18 @@ router.get("/nearby", async (req, res, next) => {
       return next(new AppError("Category, status, and search must be strings.", 400));
     }
 
+    const normalizedStatus = status?.toLowerCase();
+    if (normalizedStatus && normalizedStatus !== "all" && !PUBLIC_DISCOVERY_STATUSES.has(normalizedStatus)) {
+      return next(new AppError("Invalid status. Must be published, ongoing, or completed.", 400));
+    }
+    const normalizedCategory = category?.toLowerCase();
     const query = {
       visibility: "public",
-      status: status && status !== "All" ? { $eq: status.toLowerCase() } : { $in: ["published", "ongoing"] },
+      status: normalizedStatus === "all" ? { $in: ["published", "ongoing", "completed"] } : normalizedStatus ? { $eq: normalizedStatus } : { $in: ["published", "ongoing"] },
     };
 
-    if (category && category !== "All") {
-      query.category = { $eq: category.toLowerCase() };
+    if (normalizedCategory && normalizedCategory !== "all") {
+      query.category = { $eq: normalizedCategory };
     }
     if (search) {
       query.title = { $regex: search, $options: "i" };
