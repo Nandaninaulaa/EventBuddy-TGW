@@ -108,6 +108,34 @@ describe("DualLiveTimer active round countdown", () => {
     assert.deepEqual(digits(card), ["00", "00", "00"]);
   });
 
+  // Issue #198: the label must show the Round's configured `name`.
+  const roundLabel = (card) => {
+    const match = card.match(/rounded bg-secondary\/20">([^<]*)</);
+    assert.ok(match, "round label should render");
+    return match[1];
+  };
+
+  test("labels the countdown with the active round's configured name", () => {
+    const card = roundCard(render(makeRound({ name: "Prototype Submission" })));
+
+    assert.equal(roundLabel(card), "Prototype Submission");
+  });
+
+  test("uses the round's name, not a legacy title field", () => {
+    const card = roundCard(render(makeRound({ name: "Final Pitch", title: "Legacy Title" })));
+
+    assert.equal(roundLabel(card), "Final Pitch");
+    assert.doesNotMatch(card, /Legacy Title/);
+  });
+
+  test("uses fallback labels only when round data is missing", () => {
+    assert.equal(roundLabel(roundCard(render(null))), "No timer");
+    assert.equal(roundLabel(roundCard(render(makeRound({ name: "   " })))), "Unnamed round");
+    const withoutName = makeRound({ title: "Legacy Title" });
+    delete withoutName.name;
+    assert.equal(roundLabel(roundCard(render(withoutName))), "Unnamed round");
+  });
+
   test("shows the no-active-round state when there is no round", () => {
     const card = roundCard(render(null));
 
