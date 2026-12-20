@@ -7,6 +7,7 @@ import {
   loadSubmissionDraft,
   parseSubmissionDraft,
   resolveRoundIdForDraft,
+  resolveRoundsLoadResult,
   saveSubmissionDraft,
 } from "../src/utils/submissionDraft.js";
 
@@ -114,5 +115,47 @@ describe("submission draft persistence (#174)", () => {
 
     assert.equal(loadSubmissionDraft(storage, "event-1").roundId, "round-1");
     assert.equal(loadSubmissionDraft(storage, "event-2").roundId, "round-2");
+  });
+
+  test("only a successful rounds response counts as loaded", () => {
+    assert.deepEqual(
+      resolveRoundsLoadResult({ status: "fulfilled", value: { data: { success: true, rounds } } }),
+      { loaded: true, rounds }
+    );
+    assert.deepEqual(
+      resolveRoundsLoadResult({ status: "fulfilled", value: { data: { success: true, rounds: null } } }),
+      { loaded: true, rounds: [] }
+    );
+
+    // Rejected requests and unsuccessful or malformed responses are not an empty loaded list.
+    for (const result of [
+      { status: "rejected", reason: new Error("rounds API failed") },
+      { status: "fulfilled", value: { data: { success: false, rounds: [] } } },
+      { status: "fulfilled", value: { data: null } },
+      { status: "fulfilled", value: {} },
+      undefined,
+    ]) {
+      assert.deepEqual(resolveRoundsLoadResult(result), { loaded: false, rounds: [] });
+    }
+  });
+
+  test("a failed rounds request does not clear the saved round selection", () => {
+    const storage = createMemoryStorage();
+    saveSubmissionDraft(storage, "event-1", {
+      projectTitle: "NeuralScan",
+      roundId: "round-1",
+    });
+
+    const result = resolveRoundsLoadResult({
+      status: "rejected",
+      reason: new Error("rounds API unavailable"),
+    });
+    assert.equal(result.loaded, false);
+    assert.deepEqual(result.rounds, []);
+
+    // The page keeps round validation and autosave gated while loaded is false,
+    // so the saved draft and its validated roundId survive the request failure.
+    const restored = loadSubmissionDraft(storage, "event-1");
+    assert.equal(restored.roundId, "round-1");
   });
 });

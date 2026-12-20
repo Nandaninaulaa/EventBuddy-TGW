@@ -12,6 +12,7 @@ import {
   clearSubmissionDraft,
   loadSubmissionDraft,
   resolveRoundIdForDraft,
+  resolveRoundsLoadResult,
   saveSubmissionDraft,
 } from "../utils/submissionDraft.js";
 
@@ -115,15 +116,16 @@ const EventSubmit = () => {
         if (trkRes.status === "fulfilled" && trkRes.value.data.success) {
           setTracks(trkRes.value.data.tracks || []);
         }
-        if (rndRes.status === "fulfilled" && rndRes.value.data.success) {
-          setRounds(rndRes.value.data.rounds || []);
+        const roundsResult = resolveRoundsLoadResult(rndRes);
+        if (roundsResult.loaded) {
+          setRounds(roundsResult.rounds);
+          setRoundsLoaded(true);
         }
       } catch (err) {
         toast.error("Failed to load event details for submission.");
         navigate("/participant");
       } finally {
         setIsPageLoading(false);
-        setRoundsLoaded(true);
       }
     };
 

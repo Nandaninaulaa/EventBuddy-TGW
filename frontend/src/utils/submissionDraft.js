@@ -57,3 +57,22 @@ export function resolveRoundIdForDraft(roundId, rounds = []) {
   if (typeof roundId !== "string" || !roundId || !Array.isArray(rounds)) return "";
   return rounds.some((round) => round && String(round._id) === roundId) ? roundId : "";
 }
+
+/**
+ * Interpret a settled rounds request. A rejected request or an unsuccessful
+ * response is not a successfully loaded empty rounds list, so callers must
+ * keep round validation and draft persistence gated until loaded is true.
+ */
+export function resolveRoundsLoadResult(result) {
+  if (!result || result.status !== "fulfilled") {
+    return { loaded: false, rounds: [] };
+  }
+  const data = result.value?.data;
+  if (!data || data.success !== true) {
+    return { loaded: false, rounds: [] };
+  }
+  return {
+    loaded: true,
+    rounds: Array.isArray(data.rounds) ? data.rounds : [],
+  };
+}
