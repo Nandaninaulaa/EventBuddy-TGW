@@ -102,6 +102,25 @@ const aiLimiter = rateLimit({
   },
 });
 
+// Drafts and cancelled events need not have a participant destination.
+function validateEventDestination({ eventType, status, location, virtualLink }) {
+  if (!PUBLIC_DISCOVERY_STATUSES.has(status)) return null;
+  if (["physical", "hybrid"].includes(eventType) && !location?.trim()) {
+    return "location: A venue is required for physical and hybrid events.";
+  }
+  if (["virtual", "hybrid"].includes(eventType)) {
+    try {
+      const value = virtualLink?.trim();
+      if (!value || !/^https?:\/\//i.test(value)) throw new Error("Invalid URL");
+      const url = new URL(value);
+      if (!["http:", "https:"].includes(url.protocol) || !url.hostname) throw new Error("Invalid URL");
+    } catch {
+      return "virtualLink: A valid HTTP or HTTPS join URL is required for virtual and hybrid events.";
+    }
+  }
+  return null;
+}
+
 // Zod validation schema for Event payload
 const eventValidationSchema = z.object({
   title: z.string().min(3, "Title must be at least 3 characters long"),
@@ -188,6 +207,9 @@ router.post("/", protect, authorize("organizer", "admin"), async (req, res, next
       const errorMsg = parseResult.error.errors.map(err => `${err.path.join(".")}: ${err.message}`).join(", ");
       return next(new AppError(errorMsg, 400));
     }
+
+    const destinationError = validateEventDestination(parseResult.data);
+    if (destinationError) return next(new AppError(destinationError, 400));
 
     const eventData = {
       ...parseResult.data,
@@ -614,6 +636,11 @@ router.put("/:id", protect, authorize("organizer", "admin"), async (req, res, ne
     }
 
     const { status, ...eventDetails } = parseResult.data;
+    const destinationError = validateEventDestination({
+      ...eventDetails,
+      status: req.body.status === undefined ? event.status : status,
+    });
+    if (destinationError) return next(new AppError(destinationError, 400));
     const updatedData = {
       ...eventDetails,
       ...(req.body.status === undefined ? {} : { status }),
@@ -716,6 +743,14 @@ router.put("/:id/status", protect, authorize("organizer", "admin"), async (req, 
     if (req.user.role !== "admin" && event.organizer.toString() !== req.user._id.toString()) {
       return next(new AppError("You do not have permission to update this event.", 403));
     }
+
+    const destinationError = validateEventDestination({
+      eventType: event.eventType,
+      location: event.location,
+      virtualLink: event.virtualLink,
+      status,
+    });
+    if (destinationError) return next(new AppError(destinationError, 400));
 
     event.status = status;
     await event.save();
