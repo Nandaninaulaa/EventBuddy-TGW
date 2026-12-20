@@ -5,6 +5,7 @@ import {
   Volume2, AlertCircle, Heart, ThumbsUp, Flame, Rocket, PartyPopper, Lightbulb
 } from "lucide-react";
 import api from "../../services/api";
+import { getPollAvailability } from "../../utils/pollStatus.js";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { toast } from "react-hot-toast";
@@ -26,6 +27,15 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   const [activeChannel, setActiveChannel] = useState("general");
   const [messages, setMessages] = useState([]);
   const [polls, setPolls] = useState([]);
+  const [pollClock, setPollClock] = useState(Date.now);
+  useEffect(() => {
+    const now = Date.now();
+    const deadlines = polls.filter(p => getPollAvailability(p, now) === "open" && p.expiresAt)
+      .map(p => new Date(p.expiresAt).getTime()).filter(Number.isFinite);
+    if (!deadlines.length) return;
+    const timer = setTimeout(() => setPollClock(Date.now()), Math.min(2147483647, Math.max(1, Math.min(...deadlines) - now)));
+    return () => clearTimeout(timer);
+  }, [polls, pollClock]);
   const [inputText, setInputText] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingMessages, setIsLoadingMessages] = useState(false);
@@ -397,6 +407,8 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
   };
 
   const handleVotePoll = async (pollId, optionId) => {
+    const poll = polls.find(p => p._id === pollId);
+    if (!poll || getPollAvailability(poll) !== "open") return;
     try {
       const res = await api.post(`/community/polls/${pollId}/vote`, { optionId });
       if (res.data?.success) {
@@ -562,6 +574,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
           {polls.length > 0 && (
             <div className="space-y-3">
               {polls.map((poll) => {
+                const availability = getPollAvailability(poll);
                 const totalVotes = poll.options.reduce((acc, o) => acc + o.votes.length, 0);
                 const hasVoted = poll.options.some((o) => o.votes.includes(user?.id));
 
@@ -571,6 +584,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                       <div className="flex items-center gap-2">
                         <span className="text-sm">📊</span>
                         <h5 className="text-xs font-extrabold text-white">{poll.question}</h5>
+                        {availability !== "open" && <span className="text-xs text-slate-400">{availability === "expired" ? "Expired" : "Closed"}</span>}
                       </div>
                       <span className="text-[10px] text-slate-500 font-mono">
                         {totalVotes} total votes
@@ -587,8 +601,10 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
                         return (
                           <button
                             key={opt.id}
+                            type="button"
+                            disabled={availability !== "open"}
                             onClick={() => handleVotePoll(poll._id, opt.id)}
-                            className={`w-full relative overflow-hidden rounded-xl border p-2.5 text-left transition-all group ${
+                            className={`w-full relative overflow-hidden rounded-xl border p-2.5 text-left transition-all group disabled:cursor-not-allowed ${
                               isSelected
                                 ? "border-secondary bg-secondary/15"
                                 : "border-white/10 bg-slate-900/60 hover:border-white/25"
