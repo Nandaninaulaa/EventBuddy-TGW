@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useContext } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import api from "../services/api";
+import { getRegistrationClosedReason } from "../utils/registrationEligibility.js";
 import { loadEventDetails } from "../services/eventService";
 import { AuthContext } from "../context/AuthContext";
 import { toast } from "react-hot-toast";
@@ -180,17 +181,11 @@ const EventDetail = () => {
     });
   };
 
-  const isRegistrationOpen = () => {
-    if (!event) return false;
-    if (!event.registrationStart && !event.registrationEnd) return true;
-    const now = new Date();
-    if (event.registrationStart && new Date(event.registrationStart) > now) return false;
-    if (event.registrationEnd && new Date(event.registrationEnd) < now) return false;
-    return true;
-  };
 
   // Open Modal logic
   const handleOpenRegistration = () => {
+    const reason = getRegistrationClosedReason(event);
+    if (reason) { toast.error(reason); return; }
     if (!isAuthenticated) {
       navigate(`/login?redirect=/events/${id}`);
       return;
@@ -257,6 +252,8 @@ const EventDetail = () => {
   };
 
   const handleRegisterEvent = async () => {
+    const reason = getRegistrationClosedReason(event);
+    if (reason) { toast.error(reason); return; }
     // Validate inputs
     if (regType === "team") {
       if (!teamName.trim()) {
@@ -300,7 +297,8 @@ const EventDetail = () => {
     );
   }
 
-  const regOpen = isRegistrationOpen();
+  const registrationClosedReason = getRegistrationClosedReason(event);
+  const regOpen = registrationClosedReason === null;
   const isOrganizer = user && event && String(event.organizer?._id) === String(user?.id);
   const canManageWaitlist = Boolean(user && event && (user.role === "admin" || isOrganizer));
 
@@ -553,13 +551,13 @@ const EventDetail = () => {
               <div className="h-6 w-6 animate-spin rounded-full border-2 border-secondary border-t-transparent" />
             ) : !isAuthenticated ? (
               // Guest CTA
-              <button
-                onClick={handleRegisterEvent}
+              regOpen ? <button
+                onClick={handleOpenRegistration}
                 className="btn-primary inline-flex items-center gap-1.5 text-xs py-2.5 px-4 uppercase tracking-wider font-bold shadow-md shadow-primary/20"
               >
                 <span>Login to Register</span>
                 <ArrowRight className="h-4 w-4" />
-              </button>
+              </button> : <p className="text-sm text-slate-400">{registrationClosedReason}</p>
             ) : user.role === "participant" ? (
               isRegistered ? (
                 // Registered participant -> can submit project deliverable
@@ -607,9 +605,7 @@ const EventDetail = () => {
                 </button>
               ) : (
                 // Participant not registered and window closed -> disabled
-                <button disabled className="px-5 py-2.5 bg-slate-700 text-slate-500 font-bold rounded-xl text-xs uppercase tracking-wider cursor-not-allowed">
-                  Registration Closed
-                </button>
+                <p className="text-sm text-slate-400">{registrationClosedReason}</p>
               )
             ) : (
               // Organizer/Admin -> Let them manage
@@ -750,7 +746,7 @@ const EventDetail = () => {
                   )}
                   <button
                     onClick={handleRegisterEvent}
-                    disabled={registering}
+                    disabled={registering || !regOpen}
                     className="flex-1 btn-primary py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider disabled:opacity-50"
                   >
                     {registering ? "Confirming..." : "Confirm Solo Registration"}
@@ -845,14 +841,14 @@ const EventDetail = () => {
                     <button
                       onClick={() => setRegType("")}
                       className="px-4 py-2.5 border border-white/10 hover:bg-white/5 rounded-xl text-xs font-bold uppercase transition-colors"
-                      disabled={registering}
+                      disabled={registering || !regOpen}
                     >
                       Back
                     </button>
                   )}
                   <button
                     onClick={handleRegisterEvent}
-                    disabled={registering}
+                    disabled={registering || !regOpen}
                     className="flex-1 btn-primary py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider disabled:opacity-50"
                   >
                     {registering ? "Submitting..." : "Submit Team Registration"}
