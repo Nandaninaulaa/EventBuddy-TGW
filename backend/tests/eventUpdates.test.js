@@ -13,6 +13,7 @@ const details = {
   description: "An updated event description.",
   category: "workshop",
   eventType: "virtual",
+  virtualLink: "https://meet.example.com/event",
   eventStart: "2026-12-08T00:00:00Z",
   eventEnd: "2026-12-08T01:00:00Z",
 };
@@ -59,7 +60,7 @@ test("the details route still accepts an explicit status", async (t) => {
 });
 
 test("the dedicated status route can still publish an event", async (t) => {
-  const event = { _id: "event", organizer: "owner", status: "draft", save: t.mock.fn(async () => {}) };
+  const event = { _id: "event", organizer: "owner", status: "draft", eventType: "virtual", virtualLink: details.virtualLink, save: t.mock.fn(async () => {}) };
   t.mock.method(Event, "findById", async () => event);
 
   const updated = await updateEvent("/:id/status", { status: "published" });
@@ -148,3 +149,64 @@ for (const maxParticipants of [null, 0, 1, 500]) {
     assert.equal(write.mock.calls[0].arguments[1].$set.maxParticipants, maxParticipants);
   });
 }
+
+const destinationCases = [
+  ["physical", "", "", false],
+  ["physical", "   ", "", false],
+  ["physical", "Main Hall", "", true],
+  ["virtual", "", "", false],
+  ["virtual", "", "javascript:alert(1)", false],
+  ["virtual", "", "not a URL", false],
+  ["virtual", "", "https://meet.example.com/room", true],
+  ["hybrid", "Main Hall", "", false],
+  ["hybrid", "", "https://meet.example.com/room", false],
+  ["hybrid", "Main Hall", "https://meet.example.com/room", true],
+];
+
+for (const [index, [eventType, location, virtualLink, valid]] of destinationCases.entries()) {
+  for (const status of ["draft", "published"]) {
+    test(`destination case ${index}: ${eventType} ${status} on create and edit`, async (t) => {
+      const body = { ...details, eventType, location, virtualLink, status };
+      const accepted = status === "draft" || valid;
+      const create = t.mock.method(Event, "create", async data => data);
+      const event = { _id: "event", organizer: "owner", status: "draft" };
+      t.mock.method(Event, "findById", async () => event);
+      const write = t.mock.method(Event, "findByIdAndUpdate", (id, { $set }) => ({
+        populate: async () => ({ ...event, ...$set }),
+      }));
+      const user = { role: "organizer", _id: "owner" };
+      const created = await invokeEventRoute("/", "post", { user, body });
+      const updated = await invokeEventRoute("/:id", "put", { user, body, params: { id: "event" } });
+      if (accepted) {
+        assert.equal(created.response.statusCode, 201);
+        assert.equal(updated.response.statusCode, 200);
+      } else {
+        assert.equal(created.error?.statusCode, 400);
+        assert.equal(updated.error?.statusCode, 400);
+      }
+      assert.equal(create.mock.callCount(), Number(accepted));
+      assert.equal(write.mock.callCount(), Number(accepted));
+    });
+  }
+  test(`destination case ${index}: status-only publication`, async (t) => {
+    const event = { _id: "event", organizer: "owner", status: "draft", eventType, location, virtualLink, save: t.mock.fn(async () => {}) };
+    t.mock.method(Event, "findById", async () => event);
+    const { response, error } = await invokeEventRoute("/:id/status", "put", {
+      user: { role: "organizer", _id: "owner" }, params: { id: "event" }, body: { status: "published" },
+    });
+    if (valid) assert.equal(response.statusCode, 200);
+    else assert.equal(error?.statusCode, 400);
+    assert.equal(event.save.mock.callCount(), Number(valid));
+    assert.equal(event.status, valid ? "published" : "draft");
+  });
+}
+
+test("omitting status cannot bypass destination validation on a published event", async (t) => {
+  t.mock.method(Event, "findById", async () => ({ _id: "event", organizer: "owner", status: "published" }));
+  const write = t.mock.method(Event, "findByIdAndUpdate", () => { throw new Error("Unexpected write"); });
+  const { error } = await invokeEventRoute("/:id", "put", {
+    user: { role: "organizer", _id: "owner" }, params: { id: "event" }, body: { ...details, virtualLink: "" },
+  });
+  assert.equal(error?.statusCode, 400);
+  assert.equal(write.mock.callCount(), 0);
+});
