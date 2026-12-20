@@ -1,3 +1,4 @@
+import { subscribeTimer } from "../../utils/timerSnapshot";
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
@@ -24,40 +25,28 @@ const playChime = (frequency = 880, duration = 0.5) => {
 
 const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
   const [eventRemaining, setEventRemaining] = useState({ days: 0, hours: 0, minutes: 0, seconds: 0, isEnded: false });
-  const activeRoundId = activeRound?._id;
-  const roundDeadlineMs = getRoundDeadlineMs(activeRound);
-  // Start from the real time left so the first render does not flash 00:00:00
-  // for a second before the interval below ticks.
-  const [roundRemaining, setRoundRemaining] = useState(() =>
-    roundDeadlineMs === null ? EMPTY_ROUND_REMAINING : getRoundRemaining(roundDeadlineMs, Date.now())
-  );
-  const [isPaused, setIsPaused] = useState(false);
-  const [roundOverrideSeconds, setRoundOverrideSeconds] = useState(null);
+  const [now, setNow] = useState(Date.now);
+  const [snapshot, setSnapshot] = useState(null);
+  const eventId = event?._id;
+  const displayRoundId = activeRound?._id;
+  const roundId = activeRound?.status === "active" ? activeRound._id : null;
+  const timer = roundId && snapshot?.roundId === roundId && snapshot.eventId === eventId
+    ? snapshot : null;
+  const deadline = timer ? getRoundDeadlineMs({ submissionDeadline: timer.deadline }) : getRoundDeadlineMs(activeRound);
+  const pausedAt = timer ? timer.pausedAt : activeRound?.timer?.pausedAt;
+  const offsetMs = timer ? timer.offsetMs : activeRound?.timer?.offsetMs ?? 0;
+  const isPaused = pausedAt != null;
+  const roundRemaining = deadline === null ? EMPTY_ROUND_REMAINING
+    : getRoundRemaining(deadline + offsetMs, pausedAt ?? now);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const alertedMarksByRound = useRef(new Map());
   const previousTick = useRef(null);
 
-  // Socket.io sync listener
   useEffect(() => {
-    if (!socket) return;
-    const handleTimerSync = (data) => {
-      if (data.action === "pause") setIsPaused(true);
-      if (data.action === "resume") setIsPaused(false);
-      if (data.action === "extend") {
-        setRoundOverrideSeconds((prev) => (prev !== null ? prev : 0) + (data.extraMinutes || 15) * 60);
-        toast.success(`Organizer extended the round by ${data.extraMinutes} minutes!`);
-      }
-      if (data.action === "reset") {
-        setRoundOverrideSeconds(null);
-        setIsPaused(false);
-      }
-    };
-
-    socket.on("timer_sync", handleTimerSync);
-    return () => {
-      socket.off("timer_sync", handleTimerSync);
-    };
-  }, [socket]);
+    setSnapshot(null);
+    if (!socket || !eventId || !roundId) return;
+    return subscribeTimer(socket, eventId, roundId, setSnapshot);
+  }, [socket, eventId, roundId]);
 
   // Event Level Countdown
   useEffect(() => {
@@ -85,28 +74,28 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
 
   // Round Level Countdown
   useEffect(() => {
-    if (roundDeadlineMs === null) {
+    if (deadline === null) {
       previousTick.current = null;
-      setRoundRemaining(EMPTY_ROUND_REMAINING);
       return;
     }
 
-    const readRemaining = () => getRoundRemaining(roundDeadlineMs, Date.now(), roundOverrideSeconds || 0);
-    const initial = readRemaining();
-    const scheduleKey = JSON.stringify([activeRoundId, roundDeadlineMs, roundOverrideSeconds]);
+    const readRemaining = time => getRoundRemaining(deadline + offsetMs, time);
+    const initial = readRemaining(pausedAt ?? Date.now());
+    const scheduleKey = JSON.stringify([displayRoundId, deadline, offsetMs]);
     if (previousTick.current?.key !== scheduleKey) {
       previousTick.current = { key: scheduleKey, seconds: initial.totalSeconds };
     }
 
     const tick = () => {
       if (isPaused) return;
-      const remaining = readRemaining();
+      const time = Date.now();
+      const remaining = readRemaining(time);
       const previous = previousTick.current.seconds;
       previousTick.current.seconds = remaining.totalSeconds;
-      setRoundRemaining(remaining);
+      setNow(time);
 
       const warnings = collectRoundWarnings(
-        alertedMarksByRound.current, activeRoundId, previous, remaining.totalSeconds
+        alertedMarksByRound.current, displayRoundId, previous, remaining.totalSeconds
       );
       if (!soundEnabled) return;
       for (const threshold of warnings) {
@@ -133,43 +122,15 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
       clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [activeRoundId, roundDeadlineMs, isPaused, roundOverrideSeconds, soundEnabled]);
+  }, [displayRoundId, deadline, isPaused, pausedAt, offsetMs, soundEnabled]);
 
-  // Organizer controls
-  const handleTogglePause = () => {
-    const nextPaused = !isPaused;
-    setIsPaused(nextPaused);
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: nextPaused ? "pause" : "resume",
-      });
-    }
+  const control = (action, extraMinutes) => {
+    if (!socket?.connected || !timer) return;
+    socket.emit("timer_control", { eventId, roundId, revision: timer.revision, action, extraMinutes });
   };
-
-  const handleExtend = (extraMinutes) => {
-    setRoundOverrideSeconds((prev) => (prev !== null ? prev : 0) + extraMinutes * 60);
-    toast.success(`Extended by ${extraMinutes} mins`);
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: "extend",
-        extraMinutes,
-      });
-    }
-  };
-
-  const handleReset = () => {
-    setRoundOverrideSeconds(null);
-    setIsPaused(false);
-    toast("Round timer reset to official schedule.");
-    if (socket && event?._id) {
-      socket.emit("timer_control", {
-        eventId: event._id,
-        action: "reset",
-      });
-    }
-  };
+  const handleTogglePause = () => control(isPaused ? "resume" : "pause");
+  const handleExtend = minutes => control("extend", minutes);
+  const handleReset = () => control("reset");
 
   const pad = (n) => String(n).padStart(2, "0");
 
@@ -261,19 +222,12 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <Sparkles className="h-3 w-3" /> Active Round Countdown
             </span>
             <span className="text-[10px] font-bold text-white px-2 py-0.5 rounded bg-secondary/20">
-              {activeRound?.name || activeRound?.title || "Round in Progress"}
+              {activeRound?.name || activeRound?.title || "No timer"}{isPaused && " · Paused"}
             </span>
           </div>
 
-          {roundDeadlineMs === null ? (
-            <div className="flex flex-col items-center justify-center text-center py-6 space-y-1">
-              <span className="text-sm font-bold text-slate-300">
-                {activeRound ? "No submission deadline set" : "No active round"}
-              </span>
-              <span className="text-[11px] text-slate-500">
-                {activeRound ? "The countdown starts once this round has a submission deadline." : "No round has been scheduled yet."}
-              </span>
-            </div>
+          {deadline === null ? (
+            <p className="text-center text-sm text-slate-400">{activeRound ? "No submission deadline set" : "No active round"}</p>
           ) : (
           <div className="flex items-center justify-center gap-2 sm:gap-4 py-2">
             <div className="flex flex-col items-center">
@@ -305,7 +259,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
       </div>
 
       {/* ORGANIZER LIVE TIMER CONTROLS */}
-      {isOrganizer && (
+      {isOrganizer && timer?.deadline && (
         <div className="bg-slate-950/80 border border-white/10 p-4 rounded-2xl flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-bold text-slate-400 uppercase tracking-wider">
             <span>Organizer Controls:</span>
