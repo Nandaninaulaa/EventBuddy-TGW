@@ -26,6 +26,28 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 
 ## 2. Backlog Classification Overview
 
+### GitHub tracking and implementation status
+
+Snapshot verified 2026-12-20. GitHub issues and PRs are the source of truth for live status. The original audit descriptions, baseline measurements and expected work below are historical context, not a fresh assessment of outstanding work.
+
+| Task | Existing issue | Implementation PR | Engineering status |
+|---|---|---|---|
+| Task 1 | [#41](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/41) | [#64](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/64) | Completed and merged |
+| Task 2 | No matching record found | None identified | On hold — maintainer security review required |
+| Task 3 | [#43](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/43) | [#247](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/247) | Completed and merged |
+| Task 4 | [#42](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/42) | [#88](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/88) | Completed and merged |
+| Task 5 | [#45](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/45) | [#87](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/87) | Completed and merged |
+| Task 6 | [#44](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/44) | [#123](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/123) | Completed and merged |
+| Task 7 | [#37](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/37) | [#95](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/95) | Completed and merged |
+
+Status vocabulary: **Not yet tracked** (no matching record found); **Tracked by an existing issue** (no open implementation PR identified); **Under implementation** (linked open PR); **Completed and merged** (confirmed merged PR); **On hold** (explicit licensing or maintainer restriction). A hold may coexist with an implementation status. No directly matching open implementation PR was identified for these seven tasks at the snapshot date. Related work with a different scope is not treated as completing a task.
+
+Before proposing any new issue, search existing issues and PRs (including closed records), check current code, and consult maintainers if scope overlaps. Do not recreate tracked or merged tasks. Use the existing issue for coordination; follow-up work requires a distinct verified gap and applicable approval. For security-sensitive work, follow the private disclosure policy in `SECURITY.md`.
+
+### Publication eligibility and governance (independent of engineering status)
+
+The table below retains the original governance classifications and publication restrictions. These do not authorize publication of new issues, reopening completed work, or WOCS classification. The release blocker above remains in effect until officially updated by the Project Admin.
+
 | ID | Task | Track / Governance Category | Verified Files | Ready to Publish Now? |
 |---|---|---|---|---|
 | **Task 1** | Unit Tests for Dynamic Form Builder | Verified contributor task (Testing) | `backend/models/Form.js`, `backend/routes/forms.js` | Hold until `LICENSE` approved |
@@ -38,9 +60,10 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 
 ---
 
-## 3. Verified Contributor Tasks (Pending License Approval)
+## 3. Historical Verified Contributor Tasks (Pending License Approval)
 
 ### Task 1: Add Unit Tests for Dynamic Form Builder Validation & Responses
+- **Tracking / status**: [Issue #41](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/41) · [PR #64](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/64) — completed and merged. Historical audit only; do not duplicate.
 - **Category**: `documentation` / `enhancement` (or `testing`, `backend`)
 - **Suggested Labels**: `good first issue`, `good-backend` (plus `testing` if created)
 - **Verified Files**: `backend/models/Form.js`, `backend/models/FormResponse.js`, `backend/routes/forms.js`, `backend/tests/`
@@ -56,6 +79,7 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 ---
 
 ### Task 3: Improve Frontend Form & Modal Accessibility (ARIA & Focus Rings)
+- **Tracking / status**: [Issue #43](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/43) · [PR #247](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/247) — completed and merged. Historical audit only; do not duplicate.
 - **Category**: `enhancement` (frontend UI)
 - **Suggested Labels**: `good first issue` (plus `frontend`, `accessibility` if created)
 - **Verified Files**: `frontend/src/components/ui/Modal.jsx`, `frontend/src/pages/auth/Login.jsx`, `frontend/src/pages/auth/MultiStepOnboarding.jsx` (rendered by `Register.jsx`), `frontend/src/pages/EventCreate.jsx`
@@ -70,6 +94,7 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 ---
 
 ### Task 4: Add Automated Unit Tests for Registration Lifecycle & Team Matching
+- **Tracking / status**: [Issue #42](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/42) · [PR #88](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/88) — completed and merged. Historical audit only; do not duplicate.
 - **Category**: `enhancement` / `good-backend`
 - **Suggested Labels**: `good-backend` (plus `testing`, `backend` if created)
 - **Verified Files**: `backend/models/Registration.js`, `backend/routes/registrations.js`, `backend/routes/matching.js`, `backend/tests/`
@@ -84,6 +109,7 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 ---
 
 ### Task 6: Implement Frontend Route Code Splitting & Chunk Optimization
+- **Tracking / status**: [Issue #44](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/44) · [PR #123](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/123) — completed and merged. Historical audit only; do not duplicate.
 - **Category**: `enhancement` (frontend performance)
 - **Suggested Labels**: `enhancement` (plus `frontend`, `performance` if created)
 - **Verified Files**: `frontend/src/App.jsx`, `frontend/vite.config.js`
@@ -97,15 +123,17 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 
 ---
 
-## 4. Proposed Improvements (Require Maintainer / Product Alignment)
+## 4. Historical Proposed Improvements (Require Maintainer / Product Alignment)
 
 ### Task 5: Evaluate Local Storage Fallback for File Uploads in Development
+- **Tracking / status**: [Issue #45](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/45) · [PR #87](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/87) — completed and merged. Historical audit only; do not duplicate.
 - **Track**: Product / architecture discussion required
 - **Verified Files**: `backend/utils/storageService.js`, `backend/utils/screeningQueue.js`, `backend/server.js`
 - **Verified Context**: `server.js` already mounts static serving at `app.use("/uploads", express.static(path.join(__dirname, "uploads")))`, and `screeningQueue.js` already supports reading local file paths when `fileUrl` does not start with `http://`/`https://`. However, `storageService.js` strictly uses `CloudinaryStorageService`, which fails when Cloudinary credentials are omitted in local development.
 - **Open Architectural Question**: Maintainers must decide whether a `LocalStorageService` fallback should be enabled **strictly in non-production environments** (`NODE_ENV !== "production"`) to avoid silent data loss on ephemeral production container filesystems (e.g., Render/Railway), and confirm path sanitization/access controls for uploaded deliverables.
 
 ### Task 7: Author OpenAPI 3.0 REST API Specification
+- **Tracking / status**: [Issue #37](https://github.com/TGW-Innovators/EventBuddy-TGW/issues/37) · [PR #95](https://github.com/TGW-Innovators/EventBuddy-TGW/pull/95) — completed and merged. Historical audit only; do not duplicate.
 - **Track**: Proposed documentation improvement
 - **Verified Files**: `docs/`, `backend/routes/*.js`
 - **Expected Work**: Document core REST endpoints (`/api/auth`, `/api/events`, `/api/registrations`, `/api/submissions`, `/api/announcements`, `/api/community`) in `docs/openapi.yaml` strictly matching existing Express route definitions and auth headers.
@@ -119,6 +147,7 @@ If automated dependency PR labeling (`.github/dependabot.yml`) or area filtering
 > Changes affecting invitation token verification or access control require maintainer oversight and threat-model review before assignment.
 
 ### Task 2: Signed Token Validation for Team Invitations
+- **Tracking / status**: No directly matching issue or PR identified in the snapshot; on hold for maintainer security review. Do not publish or self-assign.
 - **Track**: Maintainer-only or senior security-reviewed work (`security`, `good-backend`)
 - **Verified Files**: `backend/routes/registrations.js` (`/invitation/:regId/respond`), `backend/utils/emailService.js`
 - **Verified Problem**: Team invitation URLs generated in `backend/routes/registrations.js` currently accept plain `regId` and `email` query parameters without an HMAC signature or expiry check.
