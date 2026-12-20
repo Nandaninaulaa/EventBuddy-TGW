@@ -438,6 +438,34 @@ router.get("/organizer", protect, authorize("organizer", "admin"), async (req, r
   }
 });
 
+// Registration states that mean a participant is still taking part in an event
+// (same set the registration routes treat as blocking a new registration).
+const ACTIVE_REGISTRATION_STATUSES = ["pending", "registered", "waitlisted"];
+
+/**
+ * Filter for registrations that mean the user has already joined an event: an active
+ * registration they lead, or an active registration listing them as an accepted team
+ * member (matched by user id or email). Cancelled registrations and pending or declined
+ * team invitations do not count.
+ */
+function joinedEventRegistrationFilter(user) {
+  const email = typeof user.email === "string" ? user.email.trim().toLowerCase() : "";
+  return {
+    status: { $in: ACTIVE_REGISTRATION_STATUSES },
+    $or: [
+      { participant: user._id },
+      {
+        teamMembers: {
+          $elemMatch: {
+            status: "accepted",
+            $or: [{ user: user._id }, ...(email ? [{ email }] : [])],
+          },
+        },
+      },
+    ],
+  };
+}
+
 // @route   GET /api/events/recommended
 // @desc    AI-powered event recommendations for a participant based on their skills
 router.get("/recommended", protect, authorize("participant"), async (req, res, next) => {
@@ -446,9 +474,9 @@ router.get("/recommended", protect, authorize("participant"), async (req, res, n
     const user = await User.findById(req.user._id);
     const skills = user?.skills || [];
     
-    // Find published events the user is NOT already registered for
+    // Find published events the user has not already joined (as leader or accepted team member)
     const Registration = require("../models/Registration");
-    const registeredEventIds = (await Registration.find({ participant: req.user._id }).select("event")).map(r => r.event.toString());
+    const registeredEventIds = await Registration.distinct("event", joinedEventRegistrationFilter(req.user));
     
     const events = await Event.find({
       status: { $in: ["published", "ongoing"] },
@@ -950,5 +978,7 @@ router.delete("/:id/judges/:email", protect, authorize("organizer", "admin"), as
 });
 
 module.exports = router;
+module.exports.ACTIVE_REGISTRATION_STATUSES = ACTIVE_REGISTRATION_STATUSES;
+module.exports.joinedEventRegistrationFilter = joinedEventRegistrationFilter;
 module.exports.DEFAULT_DISCOVERY_PAGE_SIZE = DEFAULT_DISCOVERY_PAGE_SIZE;
 module.exports.MAX_DISCOVERY_PAGE_SIZE = MAX_DISCOVERY_PAGE_SIZE;
