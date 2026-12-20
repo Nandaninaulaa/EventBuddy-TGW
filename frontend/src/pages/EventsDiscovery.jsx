@@ -45,8 +45,8 @@ const EventsDiscovery = () => {
     setIsLoading(true);
     try {
       const params = { page, limit };
-      if (category !== "All") params.category = category;
-      if (status !== "All") params.status = status;
+      if (category !== "All") params.category = category.toLowerCase();
+      params.status = status.toLowerCase();
       if (search) params.search = search;
 
       const res = await api.get("/events", { params });
@@ -75,8 +75,8 @@ const EventsDiscovery = () => {
         lng: userCoords.lng,
         radius: radiusKm,
       };
-      if (category !== "All") params.category = category;
-      if (status !== "All") params.status = status;
+      if (category !== "All") params.category = category.toLowerCase();
+      params.status = status.toLowerCase();
       if (search) params.search = search;
 
       const res = await api.get("/events/nearby", { params });
