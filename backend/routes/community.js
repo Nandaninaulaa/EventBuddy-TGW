@@ -526,6 +526,8 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
   }
 });
 
+const { isPollExpired, serializePoll } = require("../utils/pollStatus");
+
 // @route   GET /api/community/:communityId/channel/:channelId/polls
 // @desc    Get all polls for a channel (Authorized members only)
 router.get(
@@ -553,7 +555,7 @@ router.get(
 
       res.status(200).json({
         success: true,
-        polls,
+        polls: polls.map(poll => serializePoll(poll)),
       });
     } catch (err) {
       next(err);
@@ -730,7 +732,7 @@ router.post(
         if (io) {
           io.to(`channel_${communityId}_${channelId}`).emit(
             "poll_created",
-            poll
+            serializePoll(poll)
           );
         }
       } catch (sErr) {
@@ -739,7 +741,7 @@ router.post(
 
       res.status(201).json({
         success: true,
-        poll,
+        poll: serializePoll(poll),
       });
     } catch (err) {
       next(err);
@@ -770,8 +772,8 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
     }
 
     if (poll.isClosed) return next(new AppError("This poll is closed.", 400));
-    if (poll.expiresAt && new Date() > new Date(poll.expiresAt)) {
-      await Poll.updateOne({ _id: poll._id, expiresAt: { $lt: new Date() } }, { $set: { isClosed: true } });
+    if (isPollExpired(poll)) {
+      await Poll.updateOne({ _id: poll._id, expiresAt: { $lte: new Date() } }, { $set: { isClosed: true } });
       return next(new AppError("This poll has expired.", 400));
     }
 
@@ -792,7 +794,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
       if (io) {
         io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
           "poll_voted",
-          updatedPoll
+          serializePoll(updatedPoll)
         );
       }
     } catch (sErr) {
@@ -801,7 +803,7 @@ router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      poll: updatedPoll,
+      poll: serializePoll(updatedPoll),
     });
   } catch (err) {
     next(err);

@@ -1,3 +1,4 @@
+const { convert } = require("html-to-text");
 const { randomUUID } = require("crypto");
 const ScheduledEmail = require("../models/ScheduledEmail");
 const Registration = require("../models/Registration");
@@ -324,8 +325,7 @@ function createScheduledEmailDispatcher(options = {}) {
             to: recipient.email,
             subject: email.subject,
             html: email.htmlContent,
-            // Send authored HTML only; avoid an unsafe regex-based HTML-to-text conversion.
-            // Nodemailer supports HTML-only messages without a separate text part.
+            text: convert(email.htmlContent, { wordwrap: false }),
           });
         } catch (error) {
           deliveryError = error;
