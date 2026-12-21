@@ -6,6 +6,9 @@ import {
   getRoundRemaining,
   markRoundWarning,
   collectRoundWarnings,
+  getRoundDisplayName,
+  NO_ROUND_LABEL,
+  UNNAMED_ROUND_LABEL,
 } from "../src/utils/roundCountdown.js";
 
 // Shaped like a Round document returned by GET /api/rounds/event/:eventId.
@@ -182,5 +185,27 @@ describe("round warning threshold crossings", () => {
     assert.deepEqual(collectRoundWarnings(marks, "a", 901, 0), []);
     assert.deepEqual(collectRoundWarnings(marks, undefined, 901, 899), []);
     assert.deepEqual(collectRoundWarnings(marks, "a", undefined, 899), []);
+  });
+});
+
+describe("getRoundDisplayName (#198)", () => {
+  test("returns the round's configured name", () => {
+    assert.equal(getRoundDisplayName({ name: "Prototype Submission" }), "Prototype Submission");
+  });
+
+  test("trims surrounding whitespace", () => {
+    assert.equal(getRoundDisplayName({ name: "  Grand Finale  " }), "Grand Finale");
+  });
+
+  test("ignores a non-existent title field", () => {
+    assert.equal(getRoundDisplayName({ name: "Idea Round", title: "Other" }), "Idea Round");
+    assert.equal(getRoundDisplayName({ title: "Other" }), UNNAMED_ROUND_LABEL);
+  });
+
+  test("falls back only for missing round data", () => {
+    assert.equal(getRoundDisplayName(null), NO_ROUND_LABEL);
+    assert.equal(getRoundDisplayName(undefined), NO_ROUND_LABEL);
+    assert.equal(getRoundDisplayName({ name: "" }), UNNAMED_ROUND_LABEL);
+    assert.equal(getRoundDisplayName({ name: 42 }), UNNAMED_ROUND_LABEL);
   });
 });

@@ -9,6 +9,20 @@ export const EMPTY_ROUND_REMAINING = Object.freeze({
   totalSeconds: 0,
 });
 
+export const NO_ROUND_LABEL = "No timer";
+export const UNNAMED_ROUND_LABEL = "Unnamed round";
+
+/**
+ * Label for a round in the live timer. Round documents store their display name in
+ * `name` (see backend/models/Round.js); there is no `title` field. Fallback text is
+ * only used when round data is missing.
+ */
+export const getRoundDisplayName = (round) => {
+  if (!round) return NO_ROUND_LABEL;
+  const name = typeof round.name === "string" ? round.name.trim() : "";
+  return name || UNNAMED_ROUND_LABEL;
+};
+
 /**
  * Returns the round's submission deadline as epoch milliseconds, or null when
  * the round has no deadline or the value is not a valid date.
