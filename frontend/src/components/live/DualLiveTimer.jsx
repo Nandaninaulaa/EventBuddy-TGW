@@ -2,7 +2,7 @@ import { subscribeTimer } from "../../utils/timerSnapshot";
 import React, { useState, useEffect, useRef } from "react";
 import { Clock, Play, Pause, Plus, RotateCcw, AlertTriangle, Sparkles, Volume2, VolumeX } from "lucide-react";
 import { toast } from "react-hot-toast";
-import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings } from "../../utils/roundCountdown";
+import { EMPTY_ROUND_REMAINING, getRoundDeadlineMs, getRoundRemaining, collectRoundWarnings, getRoundDisplayName } from "../../utils/roundCountdown";
 
 // Synthesize pleasant ambient chime without external audio files
 const playChime = (frequency = 880, duration = 0.5) => {
@@ -222,7 +222,7 @@ const DualLiveTimer = ({ event, activeRound, isOrganizer, socket }) => {
               <Sparkles className="h-3 w-3" /> Active Round Countdown
             </span>
             <span className="text-[10px] font-bold text-white px-2 py-0.5 rounded bg-secondary/20">
-              {activeRound?.name || activeRound?.title || "No timer"}{isPaused && " · Paused"}
+              {getRoundDisplayName(activeRound)}{isPaused && " · Paused"}
             </span>
           </div>
 
