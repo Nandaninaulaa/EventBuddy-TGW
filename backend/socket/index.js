@@ -1265,6 +1265,21 @@ const initSocket = (httpServer) => {
       if (typeof ack === "function") ack(result);
       else socket.emit("socket_error", result);
     });
+    socket.on("channel_replay", async (data, ack) => {
+      if (typeof ack !== "function") return;
+      try {
+        const access = await verifyCommunityChannelAccess(data?.communityId, data?.channelId, socket.user);
+        if (!access.allowed) return ack({ success: false, code: "FORBIDDEN" });
+        if (!io.roomReliability) return ack({ success: false, code: "SERVICE_UNAVAILABLE" });
+        const limit = await io.roomReliability.limit(String(socket.user._id));
+        if (!limit.success) return ack(limit);
+        const room = `channel_${data.communityId}_${data.channelId}`;
+        const result = await io.roomReliability.replay(room, data.cursor);
+        ack({ success: true, ...result });
+      } catch {
+        ack({ success: false, code: "REPLAY_UNAVAILABLE" });
+      }
+    });
     socket.on("channel_presence", async (data, ack) => {
       if (typeof ack !== "function") return;
       try {
@@ -1699,6 +1714,20 @@ const initSocket = (httpServer) => {
   return io;
 };
 
+async function emitReplayable(room, event, payload) {
+  if (!io) return;
+  let cursor = null;
+  if (io.roomReliability) {
+    try {
+      cursor = await io.roomReliability.append(room, event, payload);
+    } catch (error) {
+      console.error("[Socket.io] Replay persistence failed:", error.message);
+    }
+  }
+  io.to(room).emit(event, payload);
+  if (cursor) io.to(room).emit("channel_replay_event", { room, cursor, event, payload });
+}
+
 const getIO = () => {
   return io;
 };
@@ -1706,6 +1735,7 @@ const getIO = () => {
 module.exports = {
   initSocket,
   getIO,
+  emitReplayable,
   verifyEventOwnership,
   verifyEventAccess,
   verifyCommunityChannelAccess,
