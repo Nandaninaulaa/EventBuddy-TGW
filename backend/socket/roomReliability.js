@@ -42,6 +42,34 @@ function createRoomReliability(redis) {
         arguments: [socketId, String(ttlMs)],
       }));
     },
+    async append(room, event, payload) {
+      return redis.xAdd(key("replay", room), "*", {
+        event, payload: JSON.stringify(payload),
+      }, { TRIM: { strategy: "MAXLEN", strategyModifier: "~", threshold: 1000 } });
+    },
+    async replay(room, cursor) {
+      if (typeof cursor !== "string" || !/^\d{1,20}-\d{1,20}$/.test(cursor)) {
+        throw new Error("Invalid replay cursor");
+      }
+      const stream = key("replay", room);
+      const first = await redis.xRange(stream, "-", "+", { COUNT: 1 });
+      const compare = (a, b) => {
+        const [am, as] = a.split("-").map(BigInt);
+        const [bm, bs] = b.split("-").map(BigInt);
+        return am === bm ? (as < bs ? -1 : as > bs ? 1 : 0) : am < bm ? -1 : 1;
+      };
+      if (cursor !== "0-0" && (!first.length || compare(cursor, first[0].id) < 0)) {
+        return { resetRequired: true, events: [] };
+      }
+      const rows = await redis.xRange(stream, "(" + cursor, "+", { COUNT: 101 });
+      return {
+        resetRequired: false,
+        hasMore: rows.length > 100,
+        events: rows.slice(0, 100).map(row => ({
+          cursor: row.id, event: row.message.event, payload: JSON.parse(row.message.payload),
+        })),
+      };
+    },
     async leave(room, socketId) {
       await redis.zRem(key("presence", room), socketId);
     },
