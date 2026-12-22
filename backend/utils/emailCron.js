@@ -12,6 +12,7 @@ async function runDueScheduledEmails(now = new Date()) {
         status: "scheduled",
         scheduledAt: { $lte: now },
       },
+      { status: "failed", nextAttemptAt: { $ne: null, $lte: now } },
       {
         status: "sending",
         $or: [
@@ -28,7 +29,7 @@ async function runDueScheduledEmails(now = new Date()) {
   const results = [];
 
   for (const email of dueEmails) {
-    const result = await dispatchScheduledEmail(email._id, { source: "cron", now });
+    const result = await dispatchScheduledEmail(email._id, { source: "cron" });
     results.push(result);
     if (result.claimed && result.completed && result.scheduledEmail) {
       console.log(
