@@ -370,11 +370,25 @@ router.get(
   }
 );
 
+async function limitCommunityWrite(req, res, next) {
+  const reliability = require("../socket").getIO()?.roomReliability;
+  if (!reliability) return next();
+  try {
+    const result = await reliability.limit(String(req.user._id));
+    if (result.success) return next();
+    res.set("Retry-After", String(Math.ceil(result.retryAfterMs / 1000)));
+    return res.status(429).json(result);
+  } catch {
+    return res.status(503).json({ success: false, code: "SERVICE_UNAVAILABLE" });
+  }
+}
+
 // @route   POST /api/community/:communityId/channel/:channelId/messages
 // @desc    Send a message in a channel (Authorized members only, role-checked for announcement channels)
 router.post(
   "/:communityId/channel/:channelId/messages",
   protect,
+  limitCommunityWrite,
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
@@ -672,6 +686,7 @@ function validatePollPayload({ question, options, expiresAt }) {
 router.post(
   "/:communityId/channel/:channelId/polls",
   protect,
+  limitCommunityWrite,
   async (req, res, next) => {
     try {
       const { communityId, channelId } = req.params;
@@ -751,7 +766,7 @@ router.post(
 
 // @route   POST /api/community/polls/:pollId/vote
 // @desc    Vote on a poll option (Authorized community members only)
-router.post("/polls/:pollId/vote", protect, async (req, res, next) => {
+router.post("/polls/:pollId/vote", protect, limitCommunityWrite, async (req, res, next) => {
   try {
     const { pollId } = req.params;
     const { optionId } = req.body;
