@@ -82,7 +82,7 @@ async function notifyRegistrationStatus(registration, eventTitle, promoted = fal
 
 async function notifyPromotedRegistrations(registrations, eventTitle) {
   for (const registration of registrations) {
-    await notifyRegistrationStatus(registration, eventTitle, true);
+    await require("../utils/waitlistNotifications").notifyOffer(registration);
   }
 }
 
@@ -603,7 +603,7 @@ router.get("/invitation/:regId/respond", async (req, res, next) => {
         await notifyRegistrationStatus(finalRegistration, event.title);
       }
 
-      const responseStatus =
+      const responseStatus = finalRegistration.status === "offered" ? "waitlisted" :
         outcome.allAccepted && finalRegistration.status === "waitlisted"
           ? "waitlisted"
           : outcome.allAccepted && finalRegistration.status === "registered"
