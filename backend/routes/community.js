@@ -442,11 +442,10 @@ router.post(
 
       // Emit real-time message via socket
       try {
-        const { getIO } = require("../socket");
+        const { getIO, emitReplayable } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit(
-            "chat_message",
+          await emitReplayable(`channel_${communityId}_${channelId}`, "chat_message",
             message
           );
           io.to(`community_${communityId}`).emit("community_activity", {
@@ -516,11 +515,10 @@ router.post("/messages/:messageId/react", protect, async (req, res, next) => {
 
     // Emit reaction update
     try {
-      const { getIO } = require("../socket");
+      const { getIO, emitReplayable } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${message.community}_${message.channel}`).emit(
-          "message_reaction",
+        await emitReplayable(`channel_${message.community}_${message.channel}`, "message_reaction",
           {
             messageId: message._id,
             reactions: message.reactions,
@@ -742,11 +740,10 @@ router.post(
       await poll.populate("creator", "name avatar role");
 
       try {
-        const { getIO } = require("../socket");
+        const { getIO, emitReplayable } = require("../socket");
         const io = getIO();
         if (io) {
-          io.to(`channel_${communityId}_${channelId}`).emit(
-            "poll_created",
+          await emitReplayable(`channel_${communityId}_${channelId}`, "poll_created",
             serializePoll(poll)
           );
         }
@@ -804,11 +801,10 @@ router.post("/polls/:pollId/vote", protect, limitCommunityWrite, async (req, res
 
     // Emit live vote update
     try {
-      const { getIO } = require("../socket");
+      const { getIO, emitReplayable } = require("../socket");
       const io = getIO();
       if (io) {
-        io.to(`channel_${updatedPoll.community}_${updatedPoll.channel}`).emit(
-          "poll_voted",
+        await emitReplayable(`channel_${updatedPoll.community}_${updatedPoll.channel}`, "poll_voted",
           serializePoll(updatedPoll)
         );
       }
