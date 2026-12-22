@@ -277,7 +277,7 @@ test("failed recipient delivery is counted and error logs do not expose addresse
       { email: "private.person@example.com", name: "Private Person" },
     ],
     sendMail: async () => {
-      throw new Error("SMTP unavailable");
+      throw new Error("SMTP unavailable for private.person@example.com");
     },
     heartbeatIntervalMs: 60_000,
   });
@@ -289,7 +289,8 @@ test("failed recipient delivery is counted and error logs do not expose addresse
   assert.equal(result.scheduledEmail.status, "failed");
   assert.equal(result.scheduledEmail.sentCount, 0);
   assert.equal(result.scheduledEmail.failedCount, 1);
-  assert.match(result.scheduledEmail.errorLog, /Recipient #1: SMTP unavailable/);
+  assert.equal(result.scheduledEmail.errorLog, "Recipient #1: Delivery failed (provider error)");
+  assert.ok(!result.scheduledEmail.errorLog.includes("SMTP unavailable"));
   assert.ok(!result.scheduledEmail.errorLog.includes("private.person@example.com"));
 });
 
