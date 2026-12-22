@@ -205,6 +205,8 @@ async function promoteWaitlistedInSession(eventId, session) {
     { session }
   );
 
+  if (event.status && event.status !== "published") return [];
+  if (event.registrationEnd && new Date(event.registrationEnd) < new Date()) return [];
   let occupiedSeats = event.registeredParticipantCount;
 
   const waiting = await Registration.find({
@@ -310,6 +312,7 @@ async function confirmPromotion(eventId, participant, token) {
 
 async function expirePromotion(eventId, registrationId, now = new Date()) {
   return runInEventTransaction(async (session) => {
+    await ensureRegisteredSeatCount(eventId, session);
     const expired = await Registration.findOneAndUpdate(
       { _id: registrationId, event: eventId, status: "offered",
         promotionExpiresAt: { $lte: now } },
