@@ -12,50 +12,15 @@ const { upload, validateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
-const { isEligibleForAiShortlist } = require("../utils/shortlistEligibility");
+const {
+  SHORTLIST_QUALIFYING_STATUSES,
+  isSubmissionShortlisted,
+  applySubmissionStatusTransition,
+  isEligibleForAiShortlist,
+} = require("../utils/shortlistEligibility");
 const { sendMailHelper } = require("../utils/emailService");
 
-const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
 const ROUND_CLOSED_STATUSES = new Set(["completed", "cancelled"]);
-
-/**
- * Returns true if the submission qualifies its participant/team as shortlisted.
- */
-const isSubmissionShortlisted = (submission) => {
-  if (!submission) return false;
-  return (
-    submission.shortlistStatus === "shortlisted" ||
-    SHORTLIST_QUALIFYING_STATUSES.has(submission.status)
-  );
-};
-
-/**
- * Transitions submission.status and synchronizes submission.shortlistStatus
- * consistently without contradictions:
- * - "shortlisted" or "winner" -> shortlistStatus = "shortlisted"
- * - "rejected" -> shortlistStatus = "rejected"
- * - other review/screening states -> shortlistStatus = "pending"
- * Returns transition metadata indicating whether shortlist eligibility was lost.
- */
-const applySubmissionStatusTransition = (submission, nextStatus) => {
-  const wasShortlisted = isSubmissionShortlisted(submission);
-  submission.status = nextStatus;
-
-  if (SHORTLIST_QUALIFYING_STATUSES.has(nextStatus)) {
-    submission.shortlistStatus = "shortlisted";
-  } else if (nextStatus === "rejected") {
-    submission.shortlistStatus = "rejected";
-  } else {
-    submission.shortlistStatus = "pending";
-  }
-
-  const isNowShortlisted = isSubmissionShortlisted(submission);
-  return {
-    wasShortlisted,
-    isNowShortlisted,
-    lostShortlist: wasShortlisted && !isNowShortlisted,
-  };
-};
 
 // Lazy load export libraries
 let ExcelJS = null;
@@ -456,6 +421,11 @@ router.post(
         submission,
         "screening_pending"
       );
+      submission.manualDecision = {
+        status: null,
+        decidedBy: null,
+        decidedAt: null,
+      };
       await submission.save();
 
       if (transition.lostShortlist) {
@@ -512,6 +482,11 @@ router.post(
         submission,
         "screening_pending"
       );
+      submission.manualDecision = {
+        status: null,
+        decidedBy: null,
+        decidedAt: null,
+      };
       await submission.save();
 
       if (transition.lostShortlist) {
@@ -695,6 +670,11 @@ router.post(
               screeningRetryAt: null,
               screeningLastError: null,
               screeningFailedAt: null,
+              manualDecision: {
+                status: null,
+                decidedBy: null,
+                decidedAt: null,
+              },
             },
           },
           { new: true }
@@ -829,6 +809,19 @@ router.put(
       }
 
       const transition = applySubmissionStatusTransition(submission, status);
+      if (["shortlisted", "winner", "rejected"].includes(status)) {
+        submission.manualDecision = {
+          status,
+          decidedBy: req.user._id,
+          decidedAt: new Date(),
+        };
+      } else {
+        submission.manualDecision = {
+          status: null,
+          decidedBy: null,
+          decidedAt: null,
+        };
+      }
       await submission.save();
 
       // Revoke shortlist socket access if participant/team lost shortlisted eligibility
