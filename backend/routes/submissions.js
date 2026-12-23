@@ -1,5 +1,6 @@
 const express = require("express");
 const { isObjectIdOrHexString } = require("mongoose");
+const { z } = require("zod");
 const router = express.Router();
 const Submission = require("../models/Submission");
 const Event = require("../models/Event");
@@ -17,6 +18,22 @@ const { sendMailHelper } = require("../utils/emailService");
 
 const SHORTLIST_QUALIFYING_STATUSES = new Set(["shortlisted", "winner"]);
 const ROUND_CLOSED_STATUSES = new Set(["completed", "cancelled"]);
+const VALID_SUBMISSION_STATUSES = [
+  "screening_pending",
+  "screened",
+  "submitted",
+  "under_review",
+  "shortlisted",
+  "rejected",
+  "winner",
+];
+const updateSubmissionStatusSchema = z.object({
+  status: z.enum(VALID_SUBMISSION_STATUSES, {
+    errorMap: () => ({
+      message: `Status must be one of: ${VALID_SUBMISSION_STATUSES.join(", ")}`,
+    }),
+  }),
+});
 
 /**
  * Returns true if the submission qualifies its participant/team as shortlisted.
@@ -813,11 +830,22 @@ router.put(
   authorize("organizer", "admin"),
   async (req, res, next) => {
     try {
-      const { status } = req.body;
-      const validStatuses = ["screening_pending", "screened", "submitted", "under_review", "shortlisted", "rejected", "winner"];
-      if (!status || !validStatuses.includes(status)) {
-        return next(new AppError(`Status must be one of: ${validStatuses.join(", ")}`, 400));
+      if (!isObjectIdOrHexString(req.params.id)) {
+        return next(new AppError("Invalid submission ID.", 400));
       }
+
+      const parsed = updateSubmissionStatusSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return next(
+          new AppError(
+            parsed.error.issues[0]?.message ||
+              `Status must be one of: ${VALID_SUBMISSION_STATUSES.join(", ")}`,
+            400
+          )
+        );
+      }
+
+      const { status } = parsed.data;
 
       const submission = await Submission.findById(req.params.id).populate("event").populate("participant");
       if (!submission) {
@@ -828,8 +856,62 @@ router.put(
         return next(new AppError("Not authorized to grade this submission.", 403));
       }
 
+      if (submission.status === "screening") {
+        return next(
+          new AppError(
+            "Cannot update submission status while AI screening is actively in progress.",
+            409
+          )
+        );
+      }
+
       const transition = applySubmissionStatusTransition(submission, status);
-      await submission.save();
+      const screeningFieldsReset =
+        status === "screening_pending"
+          ? {
+              screeningStatus: "queued",
+              screeningAttempts: 0,
+              screeningClaimedAt: null,
+              screeningLeaseToken: null,
+              screeningRetryAt: null,
+              screeningLastError: null,
+              screeningFailedAt: null,
+            }
+          : {
+              screeningClaimedAt: null,
+              screeningLeaseToken: null,
+              screeningRetryAt: null,
+              ...(submission.screeningStatus === "processing"
+                ? { screeningStatus: status === "screened" ? "completed" : "failed" }
+                : {}),
+            };
+
+      const updatedSubmission = await Submission.findOneAndUpdate(
+        { _id: submission._id, status: { $ne: "screening" } },
+        {
+          $set: {
+            status: submission.status,
+            shortlistStatus: submission.shortlistStatus,
+            ...screeningFieldsReset,
+          },
+        },
+        { new: true, runValidators: true }
+      )
+        .populate("event")
+        .populate("participant");
+
+      if (!updatedSubmission) {
+        return next(
+          new AppError(
+            "Cannot update submission status while AI screening is actively in progress.",
+            409
+          )
+        );
+      }
+
+      if (status === "screening_pending") {
+        await screeningQueue.enqueue(updatedSubmission._id);
+      }
 
       // Revoke shortlist socket access if participant/team lost shortlisted eligibility
       if (transition.lostShortlist) {
@@ -839,11 +921,11 @@ router.put(
             revokeShortlistAccess,
           } = require("../socket");
           if (typeof revokeShortlistAccessForRecord === "function") {
-            await revokeShortlistAccessForRecord(submission);
+            await revokeShortlistAccessForRecord(updatedSubmission);
           } else if (typeof revokeShortlistAccess === "function") {
-            const eventId = submission.event._id || submission.event;
+            const eventId = updatedSubmission.event._id || updatedSubmission.event;
             const participantId =
-              submission.participant._id || submission.participant;
+              updatedSubmission.participant._id || updatedSubmission.participant;
             revokeShortlistAccess(eventId, participantId);
           }
         } catch (revErr) {
@@ -854,18 +936,18 @@ router.put(
         }
       }
 
-      if (submission.participant && submission.participant.email) {
+      if (updatedSubmission.participant && updatedSubmission.participant.email) {
         sendMailHelper({
-          to: submission.participant.email,
-          subject: `New Status Update for ${submission.projectTitle}`,
-          text: `Your submission status for ${submission.projectTitle} has been updated to: ${status}.`
+          to: updatedSubmission.participant.email,
+          subject: `New Status Update for ${updatedSubmission.projectTitle}`,
+          text: `Your submission status for ${updatedSubmission.projectTitle} has been updated to: ${status}.`
         }).catch(console.error);
       }
 
       res.status(200).json({
         success: true,
         message: `Submission status updated to '${status}'.`,
-        submission,
+        submission: updatedSubmission,
       });
     } catch (err) {
       next(err);
