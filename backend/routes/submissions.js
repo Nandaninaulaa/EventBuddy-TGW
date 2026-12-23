@@ -13,7 +13,6 @@ const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
 const aiService = require("../utils/aiService");
 const {
-  SHORTLIST_QUALIFYING_STATUSES,
   isSubmissionShortlisted,
   applySubmissionStatusTransition,
   isEligibleForAiShortlist,

@@ -1839,7 +1839,7 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
 
     Submission.find = async (query = {}) => {
       if (typeof onSubmissionFind === "function") {
-        await onSubmissionFind(query);
+        await onSubmissionFind();
       }
       return submissionsStore
         .filter((s) => matchesFilter(s, query))
