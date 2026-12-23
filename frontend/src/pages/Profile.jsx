@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import Navbar from "../components/layout/Navbar";
 import { AuthContext } from "../context/AuthContext";
 import api from "../services/api";
+import { profileFormValues } from "./profileEditing";
 import { toast } from "react-hot-toast";
 import {
   User, Mail, Phone, Shield, Edit2, Save, X, Calendar,
@@ -59,31 +60,42 @@ const Profile = () => {
   const [createdEvents, setCreatedEvents] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
 
-  // Populate from user state
+  const applyProfileValues = () => {
+    const values = profileFormValues(user);
+    setName(values.name);
+    setPhone(values.phone);
+    setAvatar(values.avatar);
+    setBio(values.bio);
+    setCourse(values.course);
+    setBranch(values.branch);
+    setCollege(values.college);
+    setStudyYear(values.studyYear);
+    setGraduationYear(values.graduationYear);
+    setCgpa(values.cgpa);
+    setCompanyName(values.companyName);
+    setCompanyType(values.companyType);
+    setDesignation(values.designation);
+    setCompanyWebsite(values.companyWebsite);
+    setSkills(values.skills);
+    setDomainInterests(values.domainInterests);
+    setLinkedinUrl(values.linkedinUrl);
+    setGithubUrl(values.githubUrl);
+    setPortfolioUrl(values.portfolioUrl);
+    setCity(values.city);
+    setStateName(values.stateName);
+    setCountry(values.country);
+  };
+
+  const handleCancel = () => {
+    applyProfileValues();
+    setNewSkill("");
+    setNewDomain("");
+    setIsEditing(false);
+  };
+
   useEffect(() => {
     if (user) {
-      setName(user.name || "");
-      setPhone(user.phone || "");
-      setAvatar(user.avatar || "");
-      setBio(user.bio || "");
-      setCourse(user.course || "");
-      setBranch(user.branch || "");
-      setCollege(user.college || "");
-      setStudyYear(user.studyYear || "");
-      setGraduationYear(user.graduationYear || "");
-      setCgpa(user.cgpa || "");
-      setCompanyName(user.companyName || "");
-      setCompanyType(user.companyType || "");
-      setDesignation(user.designation || "");
-      setCompanyWebsite(user.companyWebsite || "");
-      setSkills(user.skills || []);
-      setDomainInterests(user.domainInterests || []);
-      setLinkedinUrl(user.linkedinUrl || "");
-      setGithubUrl(user.githubUrl || "");
-      setPortfolioUrl(user.portfolioUrl || "");
-      setCity(user.city || "");
-      setStateName(user.state || "");
-      setCountry(user.country || "India");
+      applyProfileValues();
       fetchHistory();
     }
   }, [user]);
@@ -270,7 +282,7 @@ const Profile = () => {
               {isEditing ? (
                 <>
                   <button
-                    onClick={() => setIsEditing(false)}
+                    onClick={handleCancel}
                     className="px-4 py-2.5 rounded-xl border border-white/10 hover:bg-white/5 text-xs font-bold uppercase transition-all"
                   >
                     Cancel
