@@ -192,6 +192,95 @@ async function releaseSeatsInSession(eventId, seats, session) {
   return result;
 }
 
+/**
+ * Compute currently occupied confirmed participant seats for an event using the
+ * same solo/team seat semantics as registration and waitlist services, and
+ * atomically backfill `Event.registeredParticipantCount` when null.
+ */
+async function resolveEventOccupiedSeats(event) {
+  if (event.registeredParticipantCount != null) {
+    return event.registeredParticipantCount;
+  }
+
+  const registrations = await Registration.find({
+    event: event._id,
+    status: "registered",
+  })
+    .select("registrationType teamMembers")
+    .lean();
+
+  const initialSeats = registrations.reduce(
+    (total, registration) => total + getRegistrationSeatCount(registration),
+    0
+  );
+
+  const initialized = await Event.findOneAndUpdate(
+    { _id: event._id, registeredParticipantCount: null },
+    { $set: { registeredParticipantCount: initialSeats } },
+    { new: true }
+  );
+
+  if (initialized) {
+    return initialized.registeredParticipantCount;
+  }
+
+  const latest = await Event.findById(event._id);
+  return latest?.registeredParticipantCount ?? initialSeats;
+}
+
+/**
+ * Atomically update event details (and optional `maxParticipants`) while
+ * enforcing that a finite capacity cannot be set below already occupied seats.
+ * Returns `{ event }` on success or `{ conflict: true, minimumAllowedCapacity }`.
+ */
+async function updateEventWithCapacityGuard({ event, updatedData, populate }) {
+  const nextCapacity = updatedData.maxParticipants;
+  const boundedTarget =
+    nextCapacity !== undefined && !hasUnlimitedCapacity(nextCapacity);
+
+  if (!boundedTarget) {
+    let query = Event.findOneAndUpdate(
+      { _id: event._id },
+      { $set: updatedData, $inc: { registrationRevision: 1 } },
+      { new: true, runValidators: true }
+    );
+    if (populate && typeof query?.populate === "function") {
+      query = query.populate(populate);
+    }
+    return { event: await query };
+  }
+
+  const occupiedSeats = await resolveEventOccupiedSeats(event);
+  if (occupiedSeats > nextCapacity) {
+    return { conflict: true, minimumAllowedCapacity: occupiedSeats };
+  }
+
+  let query = Event.findOneAndUpdate(
+    {
+      _id: event._id,
+      registeredParticipantCount: { $lte: nextCapacity },
+    },
+    {
+      $set: updatedData,
+      $inc: { registrationRevision: 1 },
+    },
+    { new: true, runValidators: true }
+  );
+  if (populate && typeof query?.populate === "function") {
+    query = query.populate(populate);
+  }
+
+  const updatedEvent = await query;
+  if (!updatedEvent) {
+    const latest = await Event.findById(event._id);
+    const minimumAllowedCapacity =
+      latest?.registeredParticipantCount ?? occupiedSeats;
+    return { conflict: true, minimumAllowedCapacity };
+  }
+
+  return { event: updatedEvent };
+}
+
 async function promoteWaitlistedInSession(eventId, session) {
   const event = await ensureRegisteredSeatCount(eventId, session);
 
@@ -298,6 +387,8 @@ module.exports = {
   planWaitlistPromotion,
   getSeatCountAfterCancellation,
   ensureRegisteredSeatCount,
+  resolveEventOccupiedSeats,
+  updateEventWithCapacityGuard,
   reserveSeatsInSession,
   releaseSeatsInSession,
   promoteWaitlistedInSession,
