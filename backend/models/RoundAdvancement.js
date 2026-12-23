@@ -133,6 +133,18 @@ const roundAdvancementSchema = new mongoose.Schema(
       enum: ["in_progress", "completed", "failed"],
       default: "in_progress",
     },
+    leaseOwnerToken: {
+      type: String,
+      default: null,
+    },
+    leaseExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    lastHeartbeatAt: {
+      type: Date,
+      default: null,
+    },
     fingerprint: {
       type: String,
       default: null,

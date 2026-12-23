@@ -33,6 +33,28 @@ describe(
     let event;
     const originalSecret = process.env.JWT_SECRET;
     const originalLease = process.env.ROUND_ADVANCEMENT_LEASE_MS;
+    const originalHeartbeat = process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+
+    function createIsolatedRoundApp() {
+      const roundsPath = require.resolve("../routes/rounds");
+      const cached = require.cache[roundsPath];
+      delete require.cache[roundsPath];
+      let isolatedRouter;
+      try {
+        isolatedRouter = require("../routes/rounds");
+      } finally {
+        if (cached) {
+          require.cache[roundsPath] = cached;
+        } else {
+          delete require.cache[roundsPath];
+        }
+      }
+      const app = express();
+      app.use(express.json());
+      app.use("/api/rounds", isolatedRouter);
+      app.use(errorHandler);
+      return app;
+    }
 
     function tokenFor(user) {
       return jwt.sign({ id: user._id.toString() }, process.env.JWT_SECRET, {
@@ -86,6 +108,7 @@ describe(
 
     beforeEach(async () => {
       delete process.env.ROUND_ADVANCEMENT_LEASE_MS;
+      delete process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
       await Promise.all(models.map((m) => m.deleteMany({})));
       organizer = await createUser("Org", "organizer");
       admin = await createUser("Admin", "admin");
@@ -126,6 +149,8 @@ describe(
         else process.env.JWT_SECRET = originalSecret;
         if (originalLease === undefined) delete process.env.ROUND_ADVANCEMENT_LEASE_MS;
         else process.env.ROUND_ADVANCEMENT_LEASE_MS = originalLease;
+        if (originalHeartbeat === undefined) delete process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+        else process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = originalHeartbeat;
       }
     });
 
@@ -426,6 +451,346 @@ describe(
         }),
         1
       );
+    });
+
+    test("renews active advancement lease beyond initial lease duration while concurrent instances receive 409", async () => {
+      process.env.ROUND_ADVANCEMENT_LEASE_MS = "120";
+      process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "35";
+
+      const round = await Round.create({
+        event: event._id,
+        name: "Long-Running Active Lease Round",
+        order: 1,
+        status: "completed",
+      });
+      await createSub({
+        round: round._id,
+        participant: participant1._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 86,
+        aiProcessedAt: new Date(),
+      });
+      await createSub({
+        round: round._id,
+        participant: participant2._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 42,
+        aiProcessedAt: new Date(),
+      });
+
+      const secondServer = createIsolatedRoundApp().listen(0, "127.0.0.1");
+      await once(secondServer, "listening");
+      const secondBaseUrl = `http://127.0.0.1:${secondServer.address().port}`;
+
+      const origSubmissionFind = Submission.find;
+      let releaseSlowWorker;
+      const slowWorkerStarted = new Promise((resolve) => {
+        let pausedOnce = false;
+        Submission.find = function (...args) {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            const queryResult = origSubmissionFind.apply(this, args);
+            return new Promise((resolveQuery, rejectQuery) => {
+              resolve();
+              releaseSlowWorker = () =>
+                Promise.resolve(queryResult).then(resolveQuery, rejectQuery);
+            });
+          }
+          return origSubmissionFind.apply(this, args);
+        };
+      });
+
+      try {
+        const worker1Promise = fetch(`${baseUrl}/api/rounds/${round._id}/advance`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+        });
+        await slowWorkerStarted;
+
+        const initialClaim = await RoundAdvancement.findOne({
+          round: round._id,
+          status: "in_progress",
+        });
+        assert.ok(initialClaim?.leaseOwnerToken);
+        assert.ok(initialClaim?.leaseExpiresAt instanceof Date);
+
+        // Wait well past initial 120ms lease while heartbeat renews it
+        await new Promise((r) => setTimeout(r, 220));
+
+        const renewedClaim = await RoundAdvancement.findById(initialClaim._id);
+        assert.equal(renewedClaim.status, "in_progress");
+        assert.ok(
+          renewedClaim.leaseExpiresAt.getTime() >
+            initialClaim.leaseExpiresAt.getTime(),
+          "Heartbeat must extend leaseExpiresAt while worker is active"
+        );
+
+        // Concurrent requests on BOTH the same instance and a separate backend instance must get 409
+        const [sameInstanceConflict, secondInstanceConflict] = await Promise.all([
+          fetch(`${baseUrl}/api/rounds/${round._id}/advance`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(admin)}` },
+          }),
+          fetch(`${secondBaseUrl}/api/rounds/${round._id}/advance`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(admin)}` },
+          }),
+        ]);
+        assert.equal(sameInstanceConflict.status, 409);
+        assert.equal(secondInstanceConflict.status, 409);
+
+        // Original claim must still be in_progress with original owner token
+        const stillOwned = await RoundAdvancement.findById(initialClaim._id);
+        assert.equal(stillOwned.status, "in_progress");
+        assert.equal(stillOwned.leaseOwnerToken, initialClaim.leaseOwnerToken);
+
+        releaseSlowWorker();
+        const worker1Res = await worker1Promise;
+        assert.equal(worker1Res.status, 200);
+        const body = await worker1Res.json();
+        assert.equal(body.qualifiedCount, 1);
+        assert.equal(body.eliminatedCount, 1);
+
+        const completedClaim = await RoundAdvancement.findById(initialClaim._id);
+        assert.equal(completedClaim.status, "completed");
+        assert.equal(
+          await RoundAdvancement.countDocuments({ round: round._id }),
+          1
+        );
+      } finally {
+        Submission.find = origSubmissionFind;
+        secondServer.closeAllConnections?.();
+        await new Promise((resolve) => secondServer.close(resolve));
+      }
+    });
+
+    test("recovers genuinely expired lease conditionally on ownership/expiry and fences out stale worker", async () => {
+      process.env.ROUND_ADVANCEMENT_LEASE_MS = "120";
+      process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "40";
+
+      const round = await Round.create({
+        event: event._id,
+        name: "Expired Lease Fencing Round",
+        order: 1,
+        status: "completed",
+      });
+      await createSub({
+        round: round._id,
+        participant: participant1._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 91,
+        aiProcessedAt: new Date(),
+      });
+
+      const secondServer = createIsolatedRoundApp().listen(0, "127.0.0.1");
+      await once(secondServer, "listening");
+      const secondBaseUrl = `http://127.0.0.1:${secondServer.address().port}`;
+
+      const origSubmissionFind = Submission.find;
+      const origFindOneAndUpdate = RoundAdvancement.findOneAndUpdate;
+      let releaseStalledWorker1;
+      const worker1ClaimedAndStalled = new Promise((resolve) => {
+        let firstCall = true;
+        Submission.find = function (...args) {
+          if (firstCall) {
+            firstCall = false;
+            const queryResult = origSubmissionFind.apply(this, args);
+            return new Promise((resolveQuery, rejectQuery) => {
+              resolve();
+              releaseStalledWorker1 = () =>
+                Promise.resolve(queryResult).then(resolveQuery, rejectQuery);
+            });
+          }
+          return origSubmissionFind.apply(this, args);
+        };
+      });
+
+      try {
+        const worker1Promise = fetch(`${baseUrl}/api/rounds/${round._id}/advance`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+        });
+        await worker1ClaimedAndStalled;
+
+        const claim1 = await RoundAdvancement.findOne({
+          round: round._id,
+          status: "in_progress",
+        });
+        assert.ok(claim1?.leaseOwnerToken);
+
+        // Simulate worker 1 stalling/losing its heartbeat and letting its lease expire in MongoDB:
+        // block worker 1's renewal updates for claim1 and backdate leaseExpiresAt past now.
+        RoundAdvancement.findOneAndUpdate = function (filter, update, options) {
+          if (
+            filter &&
+            String(filter._id) === String(claim1._id) &&
+            filter.leaseOwnerToken === claim1.leaseOwnerToken &&
+            update?.$set?.leaseExpiresAt
+          ) {
+            return Promise.resolve(null);
+          }
+          return origFindOneAndUpdate.call(this, filter, update, options);
+        };
+        await RoundAdvancement.collection.updateOne(
+          { _id: claim1._id },
+          { $set: { leaseExpiresAt: new Date(Date.now() - 1000) } }
+        );
+
+        // Worker 2 on an independent instance recovers the genuinely expired claim and completes
+        const worker2Res = await fetch(
+          `${secondBaseUrl}/api/rounds/${round._id}/advance`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(admin)}` },
+          }
+        );
+        assert.equal(worker2Res.status, 200);
+        const worker2Body = await worker2Res.json();
+        assert.equal(worker2Body.qualifiedCount, 1);
+
+        const claim1AfterRecovery = await RoundAdvancement.findById(claim1._id);
+        assert.equal(claim1AfterRecovery.status, "failed");
+
+        const claim2 = await RoundAdvancement.findById(worker2Body.advancementId);
+        assert.equal(claim2.status, "completed");
+        assert.notEqual(claim2.leaseOwnerToken, claim1.leaseOwnerToken);
+
+        // Now stalled Worker 1 resumes: ownership verification must fence it out with 409
+        // without altering submissions, claim1, or claim2.
+        releaseStalledWorker1();
+        const worker1Res = await worker1Promise;
+        assert.equal(worker1Res.status, 409);
+
+        assert.equal((await RoundAdvancement.findById(claim1._id)).status, "failed");
+        assert.equal((await RoundAdvancement.findById(claim2._id)).status, "completed");
+        assert.equal(
+          await Submission.countDocuments({
+            round: round._id,
+            status: "shortlisted",
+          }),
+          1
+        );
+      } finally {
+        Submission.find = origSubmissionFind;
+        RoundAdvancement.findOneAndUpdate = origFindOneAndUpdate;
+        secondServer.closeAllConnections?.();
+        await new Promise((resolve) => secondServer.close(resolve));
+      }
+    });
+
+    test("fences stale worker at finalization and cleans up renewal timers on client cancellation", async () => {
+      process.env.ROUND_ADVANCEMENT_LEASE_MS = "150";
+      process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "40";
+
+      const round = await Round.create({
+        event: event._id,
+        name: "Finalization Fence & Cancel Round",
+        order: 1,
+        status: "completed",
+      });
+      await createSub({
+        round: round._id,
+        participant: participant1._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 84,
+        aiProcessedAt: new Date(),
+      });
+
+      const origFindOneAndUpdate = RoundAdvancement.findOneAndUpdate;
+      const origSubmissionFind = Submission.find;
+
+      // 1. Late ownership loss right before finalization -> 409, claim cannot be completed by old worker
+      try {
+        RoundAdvancement.findOneAndUpdate = async function (filter, update, options) {
+          if (
+            filter &&
+            filter.leaseOwnerToken &&
+            update?.$set?.status === "completed"
+          ) {
+            // Simulate another worker having marked the claim failed right before finalization
+            await RoundAdvancement.collection.updateOne(
+              { _id: filter._id },
+              { $set: { status: "failed" } }
+            );
+          }
+          return origFindOneAndUpdate.call(this, filter, update, options);
+        };
+
+        const lateLossRes = await fetch(
+          `${baseUrl}/api/rounds/${round._id}/advance`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+          }
+        );
+        assert.equal(lateLossRes.status, 409);
+        assert.equal(
+          await RoundAdvancement.countDocuments({
+            round: round._id,
+            status: "completed",
+          }),
+          0
+        );
+      } finally {
+        RoundAdvancement.findOneAndUpdate = origFindOneAndUpdate;
+      }
+
+      // 2. Client cancellation mid-flight cleans up renewal timer and lock cleanly
+      let releaseCancelled;
+      const cancelledEntered = new Promise((resolve) => {
+        let pausedOnce = false;
+        Submission.find = function (...args) {
+          if (!pausedOnce) {
+            pausedOnce = true;
+            const queryResult = origSubmissionFind.apply(this, args);
+            return new Promise((resolveQuery, rejectQuery) => {
+              resolve();
+              releaseCancelled = () =>
+                Promise.resolve(queryResult).then(resolveQuery, rejectQuery);
+            });
+          }
+          return origSubmissionFind.apply(this, args);
+        };
+      });
+
+      try {
+        const ac = new AbortController();
+        const cancelReq = fetch(`${baseUrl}/api/rounds/${round._id}/advance`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+          signal: ac.signal,
+        }).catch(() => null);
+
+        await cancelledEntered;
+        ac.abort();
+        await cancelReq;
+        releaseCancelled();
+
+        // Allow finally cleanup to settle; round should be immediately claimable again
+        await new Promise((r) => setTimeout(r, 80));
+        assert.equal(
+          await RoundAdvancement.countDocuments({
+            round: round._id,
+            status: "in_progress",
+          }),
+          0
+        );
+
+        const afterCancelRes = await fetch(
+          `${baseUrl}/api/rounds/${round._id}/advance`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+          }
+        );
+        assert.equal(afterCancelRes.status, 200);
+      } finally {
+        Submission.find = origSubmissionFind;
+      }
     });
   }
 );

@@ -1,3 +1,4 @@
+const crypto = require("crypto");
 const express = require("express");
 const router = express.Router();
 const Round = require("../models/Round");
@@ -24,6 +25,104 @@ function getAdvancementLeaseMs() {
   return Number.isFinite(configured) && configured > 0
     ? configured
     : DEFAULT_ADVANCEMENT_LEASE_MS;
+}
+
+function getAdvancementHeartbeatIntervalMs(leaseMs) {
+  const configured = Number(process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS);
+  if (Number.isFinite(configured) && configured > 0 && configured < leaseMs) {
+    return configured;
+  }
+  return Math.max(10, Math.floor(leaseMs / 3));
+}
+
+function startAdvancementLeaseHeartbeat(claimId, leaseOwnerToken, leaseMs) {
+  let activeRenewalPromise = null;
+  let leaseLost = false;
+  let stopped = false;
+  const intervalMs = getAdvancementHeartbeatIntervalMs(leaseMs);
+
+  const renewLease = async () => {
+    if (stopped || leaseLost) {
+      return false;
+    }
+    if (activeRenewalPromise) {
+      return activeRenewalPromise;
+    }
+
+    activeRenewalPromise = (async () => {
+      try {
+        const now = new Date();
+        const nextExpiresAt = new Date(now.getTime() + leaseMs);
+        const renewed =
+          typeof RoundAdvancement.findOneAndUpdate === "function"
+            ? await RoundAdvancement.findOneAndUpdate(
+                {
+                  _id: claimId,
+                  status: "in_progress",
+                  leaseOwnerToken,
+                },
+                {
+                  $set: {
+                    leaseExpiresAt: nextExpiresAt,
+                    lastHeartbeatAt: now,
+                  },
+                },
+                { returnDocument: "after" }
+              )
+            : null;
+
+        if (!renewed) {
+          leaseLost = true;
+          stopped = true;
+          clearInterval(timer);
+          return false;
+        }
+
+        return true;
+      } catch (err) {
+        console.error("Error renewing round advancement lease:", err);
+        return !leaseLost;
+      } finally {
+        activeRenewalPromise = null;
+      }
+    })();
+
+    return activeRenewalPromise;
+  };
+
+  const timer = setInterval(() => {
+    void renewLease();
+  }, intervalMs);
+
+  if (typeof timer.unref === "function") {
+    timer.unref();
+  }
+
+  return {
+    stop: () => {
+      stopped = true;
+      clearInterval(timer);
+    },
+    hasLostLease: () => leaseLost,
+    verifyOwnership: async () => {
+      if (stopped || leaseLost) return false;
+      if (activeRenewalPromise) {
+        const prevOk = await activeRenewalPromise;
+        if (!prevOk || stopped || leaseLost) return false;
+      }
+      return renewLease();
+    },
+  };
+}
+
+function isClaimExpired(claim, now, leaseMs) {
+  if (!claim) return false;
+  if (claim.leaseExpiresAt != null) {
+    const expiresAtMs = new Date(claim.leaseExpiresAt).getTime();
+    return Number.isFinite(expiresAtMs) && expiresAtMs <= now.getTime();
+  }
+  const createdAtMs = claim.createdAt ? new Date(claim.createdAt).getTime() : NaN;
+  return Number.isFinite(createdAtMs) && createdAtMs < now.getTime() - leaseMs;
 }
 
 function isRoundAdvancementLockConflict(err) {
@@ -525,8 +624,17 @@ router.post(
     const roundKey = String(req.params.roundId);
     let inProcessLockHeld = false;
     let claimDoc = null;
+    let leaseOwnerToken = null;
+    let leaseHandle = null;
     let finalizedClaim = false;
     let writesAttempted = false;
+
+    const handleRequestClose = () => {
+      if (!res.writableFinished && leaseHandle) {
+        leaseHandle.stop();
+      }
+    };
+    res.on("close", handleRequestClose);
 
     try {
       const round = await Round.findById(req.params.roundId).populate(
@@ -576,49 +684,83 @@ router.post(
           ? 75
           : round.autoAdvanceThreshold;
 
-      const claimPayload = {
-        event: eventId,
-        round: round._id,
-        roundOrder: Number(round.order ?? 1),
-        scoringMode,
-        autoAdvanceThreshold: threshold,
-        actor: req.user._id,
-        status: "in_progress",
+      const leaseMs = getAdvancementLeaseMs();
+      leaseOwnerToken = crypto.randomUUID();
+
+      const buildClaimPayload = () => {
+        const claimStartedAt = new Date();
+        return {
+          event: eventId,
+          round: round._id,
+          roundOrder: Number(round.order ?? 1),
+          scoringMode,
+          autoAdvanceThreshold: threshold,
+          actor: req.user._id,
+          status: "in_progress",
+          leaseOwnerToken,
+          leaseExpiresAt: new Date(claimStartedAt.getTime() + leaseMs),
+          lastHeartbeatAt: claimStartedAt,
+        };
       };
 
       try {
-        claimDoc = await RoundAdvancement.create(claimPayload);
+        claimDoc = await RoundAdvancement.create(buildClaimPayload());
       } catch (claimErr) {
         if (!isRoundAdvancementLockConflict(claimErr)) {
           throw claimErr;
         }
 
-        // Attempt atomic recovery if an earlier instance died mid-flight and left a stale claim.
-        const staleCutoff = new Date(Date.now() - getAdvancementLeaseMs());
-        const recoveredStale =
-          typeof RoundAdvancement.findOneAndUpdate === "function"
-            ? await RoundAdvancement.findOneAndUpdate(
-                {
-                  round: round._id,
-                  status: "in_progress",
-                  createdAt: { $lt: staleCutoff },
-                },
-                { $set: { status: "failed" } },
-                { returnDocument: "after" }
-              )
-            : null;
+        // Inspect existing claim and only recover once its actual lease has expired.
+        const recoveryNow = new Date();
+        const existingClaim = await RoundAdvancement.findOne({
+          round: round._id,
+          status: "in_progress",
+        });
 
-        if (!recoveredStale) {
-          return next(
-            new AppError(
-              "Round advancement is already in progress for this round.",
-              409
-            )
-          );
+        if (existingClaim) {
+          if (!isClaimExpired(existingClaim, recoveryNow, leaseMs)) {
+            return next(
+              new AppError(
+                "Round advancement is already in progress for this round.",
+                409
+              )
+            );
+          }
+
+          const staleCutoff = new Date(recoveryNow.getTime() - leaseMs);
+          const recoveryFilter = {
+            _id: existingClaim._id,
+            round: round._id,
+            status: "in_progress",
+            ...(existingClaim.leaseOwnerToken != null
+              ? { leaseOwnerToken: existingClaim.leaseOwnerToken }
+              : {}),
+            ...(existingClaim.leaseExpiresAt != null
+              ? { leaseExpiresAt: { $lt: new Date(recoveryNow.getTime() + 1) } }
+              : { createdAt: { $lt: staleCutoff } }),
+          };
+
+          const recoveredStale =
+            typeof RoundAdvancement.findOneAndUpdate === "function"
+              ? await RoundAdvancement.findOneAndUpdate(
+                  recoveryFilter,
+                  { $set: { status: "failed" } },
+                  { returnDocument: "after" }
+                )
+              : null;
+
+          if (!recoveredStale) {
+            return next(
+              new AppError(
+                "Round advancement is already in progress for this round.",
+                409
+              )
+            );
+          }
         }
 
         try {
-          claimDoc = await RoundAdvancement.create(claimPayload);
+          claimDoc = await RoundAdvancement.create(buildClaimPayload());
         } catch (retryErr) {
           if (isRoundAdvancementLockConflict(retryErr)) {
             return next(
@@ -631,6 +773,12 @@ router.post(
           throw retryErr;
         }
       }
+
+      leaseHandle = startAdvancementLeaseHeartbeat(
+        claimDoc._id,
+        leaseOwnerToken,
+        leaseMs
+      );
 
       const currentRoundSubmissions = await Submission.find({
         event: eventId,
@@ -693,6 +841,14 @@ router.post(
         latestCompleted.fingerprint === plan.fingerprint &&
         plan.summary.updatedCount === 0
       ) {
+        if (!(await leaseHandle.verifyOwnership())) {
+          return next(
+            new AppError(
+              "Round advancement lease was lost before completion. Please retry.",
+              409
+            )
+          );
+        }
         return res.status(200).json(
           buildAdvancementResponse({
             advancementDoc: latestCompleted,
@@ -708,7 +864,17 @@ router.post(
         );
       }
 
-      // Re-verify round status and scoring config before mutating submissions.
+      // Re-verify ownership and round status/scoring config before mutating submissions.
+      const ownsBeforeConfigCheck = await leaseHandle.verifyOwnership();
+      if (!ownsBeforeConfigCheck) {
+        return next(
+          new AppError(
+            "Round advancement lease was lost before completion. Please retry.",
+            409
+          )
+        );
+      }
+
       const latestRound = await Round.findById(req.params.roundId).select(
         "status scoringMode autoAdvanceThreshold"
       );
@@ -789,6 +955,14 @@ router.post(
         writeRes.matchedCount < expectedCount;
 
       if (qualifyIds.length > 0) {
+        if (!(await leaseHandle.verifyOwnership())) {
+          return next(
+            new AppError(
+              "Round advancement lease was lost before completion. Please retry.",
+              409
+            )
+          );
+        }
         writesAttempted = true;
         const qRes = await Submission.updateMany(
           { ...writeGuard, _id: { $in: qualifyIds } },
@@ -805,6 +979,14 @@ router.post(
       }
 
       if (eliminateIds.length > 0) {
+        if (!(await leaseHandle.verifyOwnership())) {
+          return next(
+            new AppError(
+              "Round advancement lease was lost before completion. Please retry.",
+              409
+            )
+          );
+        }
         writesAttempted = true;
         const eRes = await Submission.updateMany(
           { ...writeGuard, _id: { $in: eliminateIds } },
@@ -824,6 +1006,14 @@ router.post(
       }
 
       if (demoteSkippedIds.length > 0) {
+        if (!(await leaseHandle.verifyOwnership())) {
+          return next(
+            new AppError(
+              "Round advancement lease was lost before completion. Please retry.",
+              409
+            )
+          );
+        }
         writesAttempted = true;
         const sRes = await Submission.updateMany(
           { ...writeGuard, _id: { $in: demoteSkippedIds } },
@@ -865,27 +1055,52 @@ router.post(
         decidedAt: d.decidedAt,
       }));
 
-      const completedAudit = await RoundAdvancement.findByIdAndUpdate(
-        claimDoc._id,
-        {
-          $set: {
-            status: "completed",
-            roundOrder: plan.roundOrder,
-            scoringMode: plan.scoringMode,
-            autoAdvanceThreshold: plan.threshold,
-            fingerprint: plan.fingerprint,
-            summary: plan.summary,
-            decisions: persistedDecisions,
-            executedAt: now,
-          },
-        },
-        { returnDocument: "after" }
-      );
+      if (leaseHandle.hasLostLease()) {
+        return next(
+          new AppError(
+            "Round advancement lease was lost before completion. Please retry.",
+            409
+          )
+        );
+      }
+
+      const completedAudit =
+        typeof RoundAdvancement.findOneAndUpdate === "function"
+          ? await RoundAdvancement.findOneAndUpdate(
+              {
+                _id: claimDoc._id,
+                status: "in_progress",
+                leaseOwnerToken,
+              },
+              {
+                $set: {
+                  status: "completed",
+                  roundOrder: plan.roundOrder,
+                  scoringMode: plan.scoringMode,
+                  autoAdvanceThreshold: plan.threshold,
+                  fingerprint: plan.fingerprint,
+                  summary: plan.summary,
+                  decisions: persistedDecisions,
+                  executedAt: now,
+                },
+              },
+              { returnDocument: "after" }
+            )
+          : null;
+
+      if (!completedAudit) {
+        return next(
+          new AppError(
+            "Round advancement lease was lost before completion. Please retry.",
+            409
+          )
+        );
+      }
       finalizedClaim = true;
 
       return res.status(200).json(
         buildAdvancementResponse({
-          advancementDoc: completedAudit || claimDoc,
+          advancementDoc: completedAudit,
           round,
           scoringMode: plan.scoringMode,
           threshold: plan.threshold,
@@ -899,16 +1114,27 @@ router.post(
     } catch (err) {
       next(err);
     } finally {
+      res.off?.("close", handleRequestClose);
+      if (leaseHandle) {
+        leaseHandle.stop();
+      }
       if (claimDoc && !finalizedClaim) {
         try {
-          if (writesAttempted && typeof RoundAdvancement.findByIdAndUpdate === "function") {
-            await RoundAdvancement.findByIdAndUpdate(claimDoc._id, {
-              $set: { status: "failed" },
-            });
+          if (writesAttempted && typeof RoundAdvancement.findOneAndUpdate === "function") {
+            await RoundAdvancement.findOneAndUpdate(
+              {
+                _id: claimDoc._id,
+                status: "in_progress",
+                leaseOwnerToken,
+              },
+              { $set: { status: "failed" } },
+              { returnDocument: "after" }
+            );
           } else {
             await RoundAdvancement.deleteOne({
               _id: claimDoc._id,
               status: "in_progress",
+              leaseOwnerToken,
             });
           }
         } catch (cleanupErr) {

@@ -1777,6 +1777,12 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
             cond.$lt instanceof Date ? cond.$lt.getTime() : Number(cond.$lt);
           if (!(valTime < targetTime)) return false;
         }
+        if (cond.$gte !== undefined) {
+          const valTime = val instanceof Date ? val.getTime() : Number(val);
+          const targetTime =
+            cond.$gte instanceof Date ? cond.$gte.getTime() : Number(cond.$gte);
+          if (!(valTime >= targetTime)) return false;
+        }
       } else if (String(val) !== String(cond)) {
         return false;
       }
