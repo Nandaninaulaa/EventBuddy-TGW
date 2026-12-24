@@ -228,20 +228,75 @@ async function resolveEventOccupiedSeats(event) {
   return latest?.registeredParticipantCount ?? initialSeats;
 }
 
+const SAFE_EVENT_UPDATE_FIELDS = new Set([
+  "title",
+  "description",
+  "category",
+  "eventType",
+  "location",
+  "locationGeo",
+  "virtualLink",
+  "registrationStart",
+  "registrationEnd",
+  "eventStart",
+  "eventEnd",
+  "submissionDeadline",
+  "maxParticipants",
+  "status",
+  "visibility",
+  "allowSolo",
+  "allowTeam",
+  "minTeamSize",
+  "maxTeamSize",
+]);
+
+function sanitizeEventUpdatePayload(rawUpdate) {
+  const sanitized = {};
+  if (!rawUpdate || typeof rawUpdate !== "object") {
+    return sanitized;
+  }
+
+  for (const field of SAFE_EVENT_UPDATE_FIELDS) {
+    if (!Object.hasOwn(rawUpdate, field)) continue;
+    const value = rawUpdate[field];
+    if (value === undefined) continue;
+    if (value === null || typeof value === "string" || typeof value === "boolean") {
+      sanitized[field] = value;
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      sanitized[field] = Number(value);
+    } else if (value instanceof Date) {
+      sanitized[field] = new Date(value.getTime());
+    } else if (
+      field === "locationGeo" &&
+      typeof value === "object" &&
+      Array.isArray(value.coordinates) &&
+      value.coordinates.length === 2
+    ) {
+      sanitized[field] = {
+        type: "Point",
+        coordinates: [Number(value.coordinates[0]), Number(value.coordinates[1])],
+      };
+    }
+  }
+
+  return sanitized;
+}
+
 /**
  * Atomically update event details (and optional `maxParticipants`) while
  * enforcing that a finite capacity cannot be set below already occupied seats.
  * Returns `{ event }` on success or `{ conflict: true, minimumAllowedCapacity }`.
  */
 async function updateEventWithCapacityGuard({ event, updatedData, populate }) {
-  const nextCapacity = updatedData.maxParticipants;
+  const safeSet = sanitizeEventUpdatePayload(updatedData);
+  const nextCapacity = safeSet.maxParticipants;
   const boundedTarget =
     nextCapacity !== undefined && !hasUnlimitedCapacity(nextCapacity);
 
   if (!boundedTarget) {
     let query = Event.findOneAndUpdate(
       { _id: event._id },
-      { $set: updatedData, $inc: { registrationRevision: 1 } },
+      { $set: safeSet, $inc: { registrationRevision: 1 } },
       { new: true, runValidators: true }
     );
     if (populate && typeof query?.populate === "function") {
@@ -250,18 +305,19 @@ async function updateEventWithCapacityGuard({ event, updatedData, populate }) {
     return { event: await query };
   }
 
+  const maxAllowed = Number(nextCapacity);
   const occupiedSeats = await resolveEventOccupiedSeats(event);
-  if (occupiedSeats > nextCapacity) {
+  if (occupiedSeats > maxAllowed) {
     return { conflict: true, minimumAllowedCapacity: occupiedSeats };
   }
 
   let query = Event.findOneAndUpdate(
     {
       _id: event._id,
-      registeredParticipantCount: { $lte: nextCapacity },
+      registeredParticipantCount: { $lte: maxAllowed },
     },
     {
-      $set: updatedData,
+      $set: safeSet,
       $inc: { registrationRevision: 1 },
     },
     { new: true, runValidators: true }
