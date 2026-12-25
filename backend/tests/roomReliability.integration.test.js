@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { randomUUID } = require("node:crypto");
-const { createClient } = require("redis");
+const { createClient } = require("@redis/client");
 const { createRoomReliability } = require("../socket/roomReliability");
 
 test("independent Redis clients share rate limits, presence and replay", {
