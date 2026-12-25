@@ -1060,6 +1060,65 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     assert.equal(metadataLessRes.status, 500);
     assert.equal(metadataLessDupAttempts, 1);
   });
+
+  async function deleteRound(roundId, userId = "u-org") {
+    const res = await fetch(`${baseUrl}/api/rounds/${roundId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${signToken(userId)}` },
+    });
+    return { status: res.status, json: await res.json() };
+  }
+
+  test("create, update and delete notify only the event room", async (t) => {
+    const socket = require("../socket");
+    const messages = [];
+    t.mock.method(socket, "getIO", () => ({
+      to: (room) => ({ emit: (name, data) => messages.push({ room, name, data }) }),
+    }));
+    const expected = {
+      room: "event_evt-order-1",
+      name: "rounds_updated",
+      data: { eventId: "evt-order-1" },
+    };
+
+    const created = await postRound("evt-order-1", { name: "Qualifier" });
+    assert.equal(created.status, 201);
+    assert.deepEqual(messages.splice(0), [expected]);
+
+    const updated = await putRound(created.json.round._id, { name: "Renamed" });
+    assert.equal(updated.status, 200);
+    assert.deepEqual(messages.splice(0), [expected]);
+
+    const deleted = await deleteRound(created.json.round._id);
+    assert.equal(deleted.status, 200);
+    assert.deepEqual(messages.splice(0), [expected]);
+  });
+
+  test("failed round changes do not notify", async (t) => {
+    const socket = require("../socket");
+    const messages = [];
+    t.mock.method(socket, "getIO", () => ({
+      to: () => ({ emit: () => messages.push(true) }),
+    }));
+    roundsStore = [
+      { _id: "r1", event: "evt-order-1", name: "One", order: 1 },
+      { _id: "r2", event: "evt-order-1", name: "Two", order: 2 },
+    ];
+
+    assert.equal((await postRound("evt-order-1", { name: "Dup", order: 1 })).status, 409);
+    assert.equal((await putRound("r2", { order: 1 })).status, 409);
+    assert.equal((await putRound("missing", { name: "x" })).status, 404);
+    assert.equal((await deleteRound("missing")).status, 404);
+    assert.deepEqual(messages, []);
+  });
+
+  test("a socket failure does not fail the round change", async (t) => {
+    t.mock.method(require("../socket"), "getIO", () => {
+      throw new Error("socket down");
+    });
+    t.mock.method(console, "error", () => {});
+    assert.equal((await postRound("evt-order-1", { name: "Qualifier" })).status, 201);
+  });
 });
 
 describe("Round Date Ordering & Validation Tests", () => {
