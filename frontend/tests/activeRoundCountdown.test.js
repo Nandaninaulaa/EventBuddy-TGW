@@ -150,4 +150,10 @@ describe("EventDetail active round selection (issue #197)", () => {
     const card = roundCard(renderEventRounds([makeRound("active", 1, { submissionDeadline: null })]));
     assert.match(card, /No submission deadline set/);
   });
+
+  test("counts down an active round passed directly to DualLiveTimer", () => {
+    const card = roundCard(renderProps({ activeRound: makeRound("active", 1) }));
+    assert.deepEqual(digits(card), ["02", "05", "30"]);
+    assert.equal(roundLabel(card), "Round 1");
+  });
 });
