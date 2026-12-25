@@ -29,18 +29,18 @@ const Profile = () => {
   const [bio, setBio] = useState("");
   
   // Participant academic
-  const [course, setCourse] = useState("");
+  const [degree, setDegree] = useState("");
   const [branch, setBranch] = useState("");
   const [college, setCollege] = useState("");
-  const [studyYear, setStudyYear] = useState("");
+  const [yearOfStudy, setYearOfStudy] = useState("");
   const [graduationYear, setGraduationYear] = useState("");
   const [cgpa, setCgpa] = useState("");
 
   // Organizer details
-  const [companyName, setCompanyName] = useState("");
-  const [companyType, setCompanyType] = useState("");
+  const [organizationName, setOrganizationName] = useState("");
+  const [organizationType, setOrganizationType] = useState("");
   const [designation, setDesignation] = useState("");
-  const [companyWebsite, setCompanyWebsite] = useState("");
+  const [organizationWebsite, setOrganizationWebsite] = useState("");
 
   // Skills & links
   const [skills, setSkills] = useState([]);
@@ -66,16 +66,16 @@ const Profile = () => {
     setPhone(values.phone);
     setAvatar(values.avatar);
     setBio(values.bio);
-    setCourse(values.course);
+    setDegree(values.degree);
     setBranch(values.branch);
     setCollege(values.college);
-    setStudyYear(values.studyYear);
+    setYearOfStudy(values.yearOfStudy);
     setGraduationYear(values.graduationYear);
     setCgpa(values.cgpa);
-    setCompanyName(values.companyName);
-    setCompanyType(values.companyType);
+    setOrganizationName(values.organizationName);
+    setOrganizationType(values.organizationType);
     setDesignation(values.designation);
-    setCompanyWebsite(values.companyWebsite);
+    setOrganizationWebsite(values.organizationWebsite);
     setSkills(values.skills);
     setDomainInterests(values.domainInterests);
     setLinkedinUrl(values.linkedinUrl);
@@ -149,6 +149,8 @@ const Profile = () => {
 
   const handleAvatarChange = (e) => {
     const file = e.target.files?.[0];
+    // Allow selecting the same file again after a cancel.
+    e.target.value = "";
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
@@ -157,18 +159,14 @@ const Profile = () => {
     }
 
     const reader = new FileReader();
-    reader.onload = async () => {
-      const base64Avatar = reader.result;
-      setAvatar(base64Avatar);
-      try {
-        const res = await api.put("/auth/profile", { avatar: base64Avatar });
-        if (res.data?.success) {
-          toast.success("Profile photo updated!");
-          if (fetchCurrentUser) fetchCurrentUser();
-        }
-      } catch (err) {
-        toast.error("Failed to upload profile photo.");
-      }
+    reader.onload = () => {
+      // Preview only. The avatar is persisted by handleSave, so Cancel can
+      // still restore the previously saved avatar with no update request.
+      setAvatar(reader.result);
+      setIsEditing(true);
+    };
+    reader.onerror = () => {
+      toast.error("Failed to read profile photo.");
     };
     reader.readAsDataURL(file);
   };
@@ -184,8 +182,8 @@ const Profile = () => {
     try {
       const payload = {
         name, phone, avatar, bio,
-        course, branch, college, studyYear, graduationYear, cgpa,
-        companyName, companyType, designation, companyWebsite,
+        degree, branch, college, yearOfStudy, graduationYear, cgpa,
+        organizationName, organizationType, designation, organizationWebsite,
         skills, domainInterests,
         linkedinUrl, githubUrl, portfolioUrl,
         city, state: stateName, country
@@ -261,10 +259,10 @@ const Profile = () => {
                 <p className="text-xs text-slate-400 font-mono">{user?.email}</p>
 
                 <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-xs text-slate-400 pt-1">
-                  {(college || companyName) && (
+                  {(college || organizationName) && (
                     <span className="flex items-center gap-1 text-slate-300">
                       {user?.role === "participant" ? <GraduationCap className="h-3.5 w-3.5 text-secondary" /> : <Building2 className="h-3.5 w-3.5 text-primary" />}
-                      <span>{college || companyName}</span>
+                      <span>{college || organizationName}</span>
                     </span>
                   )}
                   {city && (
@@ -367,8 +365,8 @@ const Profile = () => {
                       <div className="grid grid-cols-2 gap-2 mt-1">
                         <input
                           type="text"
-                          value={course}
-                          onChange={(e) => setCourse(e.target.value)}
+                          value={degree}
+                          onChange={(e) => setDegree(e.target.value)}
                           placeholder="B.Tech"
                           className="bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
                         />
@@ -382,7 +380,7 @@ const Profile = () => {
                       </div>
                     ) : (
                       <p className="font-semibold text-white mt-1">
-                        {[course, branch].filter(Boolean).join(" in ") || "Not specified"}
+                        {[degree, branch].filter(Boolean).join(" in ") || "Not specified"}
                       </p>
                     )}
                   </div>
@@ -393,8 +391,8 @@ const Profile = () => {
                       <div className="grid grid-cols-2 gap-2 mt-1">
                         <input
                           type="text"
-                          value={studyYear}
-                          onChange={(e) => setStudyYear(e.target.value)}
+                          value={yearOfStudy}
+                          onChange={(e) => setYearOfStudy(e.target.value)}
                           placeholder="3rd Year"
                           className="bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
                         />
@@ -408,7 +406,7 @@ const Profile = () => {
                       </div>
                     ) : (
                       <p className="font-semibold text-white mt-1">
-                        {[studyYear, graduationYear ? `Class of ${graduationYear}` : null].filter(Boolean).join(" • ") || "Not specified"}
+                        {[yearOfStudy, graduationYear ? `Class of ${graduationYear}` : null].filter(Boolean).join(" • ") || "Not specified"}
                       </p>
                     )}
                   </div>
@@ -435,13 +433,13 @@ const Profile = () => {
                     {isEditing ? (
                       <input
                         type="text"
-                        value={companyName}
-                        onChange={(e) => setCompanyName(e.target.value)}
+                        value={organizationName}
+                        onChange={(e) => setOrganizationName(e.target.value)}
                         placeholder="Organization Name"
                         className="w-full mt-1 bg-slate-950 border border-white/10 rounded-xl p-2.5 text-xs text-white"
                       />
                     ) : (
-                      <p className="font-semibold text-white mt-1">{companyName || "Not specified"}</p>
+                      <p className="font-semibold text-white mt-1">{organizationName || "Not specified"}</p>
                     )}
                   </div>
 
