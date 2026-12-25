@@ -824,6 +824,49 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     return { status: res.status, json: await res.json() };
   }
 
+  test("rejects round order that is not a positive safe integer", async () => {
+    const seed = await postRound("evt-order-1", { name: "Seed" });
+
+    for (const order of [0, -1, 1.5, "0", "-2", "2.5", 9007199254740992, "abc"]) {
+      const created = await postRound("evt-order-1", { name: "Bad", order });
+      assert.equal(created.status, 400, `create with ${JSON.stringify(order)}`);
+      assert.match(created.json.message, /positive integer/);
+
+      const updated = await putRound(seed.json.round._id, { order });
+      assert.equal(updated.status, 400, `update with ${JSON.stringify(order)}`);
+    }
+    assert.equal(roundsStore.length, 1);
+  });
+
+  test("accepts positive integer order and auto-assigns a blank one", async () => {
+    const explicit = await postRound("evt-order-1", { name: "Explicit", order: " 5 " });
+    assert.equal(explicit.json.round.order, 5);
+
+    const blank = await postRound("evt-order-1", { name: "Blank", order: "" });
+    assert.equal(blank.json.round.order, 6);
+  });
+
+  test("auto-assigns a valid order after older invalid values", async () => {
+    for (const [stored, expected] of [[1.5, 2], [-3, 1], [0, 1]]) {
+      roundsStore = [{ _id: "legacy", event: "evt-order-1", name: "Legacy", order: stored }];
+      const created = await postRound("evt-order-1", { name: "Next" });
+      assert.equal(created.json.round.order, expected, `after ${stored}`);
+    }
+  });
+
+  test("Round model validates a new or changed order only", async () => {
+    const base = { event: "507f1f77bcf86cd799439011", name: "Qualifier" };
+    for (const order of [0, -1, 1.5]) {
+      await assert.rejects(() => new Round({ ...base, order }).validate(), { name: "ValidationError" });
+    }
+
+    const legacy = Round.hydrate({ ...base, _id: "507f1f77bcf86cd799439012", order: 0 });
+    legacy.name = "Renamed";
+    await legacy.validate();
+    legacy.order = -1;
+    await assert.rejects(() => legacy.validate(), { name: "ValidationError" });
+  });
+
   test("Round schema preserves unique compound index on { event: 1, order: 1 }", () => {
     const indexes = Round.schema.indexes();
     const hasCompoundUnique = indexes.some(
@@ -883,15 +926,10 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     assert.equal(created.json.round.order, 4);
   });
 
-  test("preserves explicitly supplied order values including 0 and treats blank/null as omitted", async () => {
-    const zeroRound = await postRound("evt-order-1", { name: "Onboarding", order: 0 });
-    assert.equal(zeroRound.status, 201);
-    assert.equal(zeroRound.json.round.order, 0);
-
-    // With only order 0 present, auto-order assigns 1
-    const autoAfterZero = await postRound("evt-order-1", { name: "Round 1", order: "" });
-    assert.equal(autoAfterZero.status, 201);
-    assert.equal(autoAfterZero.json.round.order, 1);
+  test("preserves explicitly supplied order values and treats blank/null as omitted", async () => {
+    const firstAuto = await postRound("evt-order-1", { name: "Round 1", order: "" });
+    assert.equal(firstAuto.status, 201);
+    assert.equal(firstAuto.json.round.order, 1);
 
     const explicitString = await postRound("evt-order-1", { name: "Wildcard", order: "5" });
     assert.equal(explicitString.status, 201);
@@ -933,11 +971,6 @@ describe("Round Ordering, Duplicate Conflict & Simulated Concurrency Tests", () 
     assert.equal(dupPost.json.success, false);
     assert.match(dupPost.json.message, /order 2 already exists/i);
     assert.equal(createAttempts, 1);
-
-    // Duplicate order 0 also returns 409
-    await postRound("evt-order-1", { name: "Zero Round", order: 0 });
-    const dupZero = await postRound("evt-order-1", { name: "Dup Zero", order: 0 });
-    assert.equal(dupZero.status, 409);
 
     // Updating a round to a conflicting order returns 409
     const dupPut = await putRound(r2.json.round._id, { order: 1 });

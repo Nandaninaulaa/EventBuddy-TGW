@@ -26,6 +26,14 @@ const roundSchema = new mongoose.Schema(
     order: {
       type: Number,
       default: 1,
+      validate: {
+        // Unchanged values are skipped so older rounds can still be saved.
+        validator(value) {
+          if (!this.isNew && !this.isModified?.("order")) return true;
+          return Number.isSafeInteger(value) && value > 0;
+        },
+        message: "Round order must be a positive integer.",
+      },
     },
     startDate: {
       type: Date,
