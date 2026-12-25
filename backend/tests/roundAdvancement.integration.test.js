@@ -792,5 +792,180 @@ describe(
         Submission.find = origSubmissionFind;
       }
     });
+
+    test("fails closed on heartbeat lease-renewal DB error: stops heartbeat, blocks progression writes and overlapping claims, and recovers expired claims", async () => {
+      process.env.ROUND_ADVANCEMENT_LEASE_MS = "450";
+      process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "35";
+
+      const round = await Round.create({
+        event: event._id,
+        name: "Lease Renewal DB Error Round",
+        order: 1,
+        status: "completed",
+      });
+      await createSub({
+        round: round._id,
+        participant: participant1._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 92,
+        aiProcessedAt: new Date(),
+      });
+      await createSub({
+        round: round._id,
+        participant: participant2._id,
+        status: "screened",
+        screeningStatus: "completed",
+        aiScore: 35,
+        aiProcessedAt: new Date(),
+      });
+
+      const secondServer = createIsolatedRoundApp().listen(0, "127.0.0.1");
+      await once(secondServer, "listening");
+      const secondBaseUrl = `http://127.0.0.1:${secondServer.address().port}`;
+
+      const origSubmissionFind = Submission.find;
+      const origFindOneAndUpdate = RoundAdvancement.findOneAndUpdate;
+      const origSubmissionUpdateMany = Submission.updateMany;
+
+      let releaseWorker1;
+      const worker1Paused = new Promise((resolve) => {
+        let firstCall = true;
+        Submission.find = function (...args) {
+          if (firstCall) {
+            firstCall = false;
+            const queryResult = origSubmissionFind.apply(this, args);
+            return new Promise((resolveQuery, rejectQuery) => {
+              resolve();
+              releaseWorker1 = () =>
+                Promise.resolve(queryResult).then(resolveQuery, rejectQuery);
+            });
+          }
+          return origSubmissionFind.apply(this, args);
+        };
+      });
+
+      let renewalCalls = 0;
+      let updateManyCalls = 0;
+      let claim1Id = null;
+
+      Submission.updateMany = function (...args) {
+        updateManyCalls += 1;
+        return origSubmissionUpdateMany.apply(this, args);
+      };
+
+      const firstRenewalErrored = new Promise((resolve) => {
+        RoundAdvancement.findOneAndUpdate = function (filter, update, options) {
+          if (
+            claim1Id &&
+            filter &&
+            String(filter._id) === String(claim1Id) &&
+            update?.$set?.leaseExpiresAt
+          ) {
+            renewalCalls += 1;
+            resolve();
+            return Promise.reject(
+              new Error("Simulated MongoDB lease renewal error")
+            );
+          }
+          return origFindOneAndUpdate.call(this, filter, update, options);
+        };
+      });
+
+      try {
+        const worker1Promise = fetch(`${baseUrl}/api/rounds/${round._id}/advance`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenFor(organizer)}` },
+        });
+        await worker1Paused;
+
+        const claim1 = await RoundAdvancement.findOne({
+          round: round._id,
+          status: "in_progress",
+        });
+        assert.ok(claim1);
+        claim1Id = claim1._id;
+
+        await firstRenewalErrored;
+
+        // Wait across several heartbeat intervals: heartbeat must have stopped after the first error
+        await new Promise((r) => setTimeout(r, 140));
+        assert.equal(renewalCalls, 1);
+
+        // Competing worker cannot acquire an overlapping valid claim while claim1's lease has not expired
+        const competingRes = await fetch(
+          `${secondBaseUrl}/api/rounds/${round._id}/advance`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(admin)}` },
+          }
+        );
+        assert.equal(competingRes.status, 409);
+        assert.equal(
+          await RoundAdvancement.countDocuments({
+            round: round._id,
+            status: "in_progress",
+          }),
+          1
+        );
+
+        // Resume Worker 1 -> fails closed (409) without making progression writes or completing
+        releaseWorker1();
+        const worker1Res = await worker1Promise;
+        assert.equal(worker1Res.status, 409);
+        assert.equal(updateManyCalls, 0);
+        assert.equal(
+          await Submission.countDocuments({
+            round: round._id,
+            status: "screened",
+          }),
+          2
+        );
+        assert.equal(
+          await RoundAdvancement.countDocuments({
+            round: round._id,
+            status: "completed",
+          }),
+          0
+        );
+
+        // Genuinely expired claim remains recoverable by a competing worker
+        RoundAdvancement.findOneAndUpdate = origFindOneAndUpdate;
+        const expiredClaim = await RoundAdvancement.create({
+          event: event._id,
+          round: round._id,
+          roundOrder: 1,
+          scoringMode: "elimination",
+          autoAdvanceThreshold: 75,
+          actor: organizer._id,
+          status: "in_progress",
+          leaseOwnerToken: "expired-token",
+          leaseExpiresAt: new Date(Date.now() - 2000),
+        });
+
+        const recoveredRes = await fetch(
+          `${secondBaseUrl}/api/rounds/${round._id}/advance`,
+          {
+            method: "POST",
+            headers: { Authorization: `Bearer ${tokenFor(admin)}` },
+          }
+        );
+        assert.equal(recoveredRes.status, 200);
+        assert.equal((await RoundAdvancement.findById(expiredClaim._id)).status, "failed");
+        assert.equal(
+          await RoundAdvancement.countDocuments({
+            round: round._id,
+            status: "completed",
+          }),
+          1
+        );
+      } finally {
+        Submission.find = origSubmissionFind;
+        RoundAdvancement.findOneAndUpdate = origFindOneAndUpdate;
+        Submission.updateMany = origSubmissionUpdateMany;
+        secondServer.closeAllConnections?.();
+        await new Promise((resolve) => secondServer.close(resolve));
+      }
+    });
   }
 );

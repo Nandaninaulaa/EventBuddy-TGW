@@ -81,7 +81,10 @@ function startAdvancementLeaseHeartbeat(claimId, leaseOwnerToken, leaseMs) {
         return true;
       } catch (err) {
         console.error("Error renewing round advancement lease:", err);
-        return !leaseLost;
+        leaseLost = true;
+        stopped = true;
+        clearInterval(timer);
+        return false;
       } finally {
         activeRenewalPromise = null;
       }
@@ -108,7 +111,7 @@ function startAdvancementLeaseHeartbeat(claimId, leaseOwnerToken, leaseMs) {
       if (stopped || leaseLost) return false;
       if (activeRenewalPromise) {
         const prevOk = await activeRenewalPromise;
-        if (!prevOk || stopped || leaseLost) return false;
+        if (!prevOk) return false;
       }
       return renewLease();
     },
@@ -1055,7 +1058,7 @@ router.post(
         decidedAt: d.decidedAt,
       }));
 
-      if (leaseHandle.hasLostLease()) {
+      if (!(await leaseHandle.verifyOwnership())) {
         return next(
           new AppError(
             "Round advancement lease was lost before completion. Please retry.",

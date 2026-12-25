@@ -1724,6 +1724,7 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
     RoundFind: Round.find,
     SubmissionFind: Submission.find,
     SubmissionFindById: Submission.findById,
+    SubmissionFindOneAndUpdate: Submission.findOneAndUpdate,
     SubmissionUpdateMany: Submission.updateMany,
     SubmissionCreate: Submission.create,
     AdvFindOne: RoundAdvancement.findOne,
@@ -1770,6 +1771,9 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
           if (val !== undefined && val !== null && set.has(String(val))) {
             return false;
           }
+        }
+        if (Object.prototype.hasOwnProperty.call(cond, "$ne") && String(val) === String(cond.$ne)) {
+          return false;
         }
         if (cond.$lt !== undefined) {
           const valTime = val instanceof Date ? val.getTime() : Number(val);
@@ -1875,6 +1879,20 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
         },
       };
       return makeQuery(doc);
+    };
+
+    Submission.findOneAndUpdate = (filter, update) => {
+      const idx = submissionsStore.findIndex((s) => matchesFilter(s, filter));
+      if (idx < 0) return makeQuery(null);
+      submissionsStore[idx] = {
+        ...submissionsStore[idx],
+        ...(update?.$set || {}),
+      };
+      return makeQuery({
+        ...submissionsStore[idx],
+        event: { _id: eventId, organizer: orgId },
+        participant: { _id: submissionsStore[idx].participant, name: "Competitor" },
+      });
     };
 
     Submission.updateMany = async (filter, update) => {
@@ -2045,6 +2063,7 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
     Round.find = orig.RoundFind;
     Submission.find = orig.SubmissionFind;
     Submission.findById = orig.SubmissionFindById;
+    Submission.findOneAndUpdate = orig.SubmissionFindOneAndUpdate;
     Submission.updateMany = orig.SubmissionUpdateMany;
     Submission.create = orig.SubmissionCreate;
     RoundAdvancement.findOne = orig.AdvFindOne;
@@ -2461,6 +2480,225 @@ describe("Round Progression Endpoint, Audit, Idempotency & Concurrency Tests (#2
       assert.deepEqual(revokedIds, ["507f1f77bcf86cd799439811"]);
     } finally {
       Submission.updateMany = origUpdateMany;
+    }
+  });
+
+  test("fails closed on lease-renewal DB error: stops heartbeat, halts writes, blocks overlapping claims, and recovers expired claims", async () => {
+    const origLease = process.env.ROUND_ADVANCEMENT_LEASE_MS;
+    const origHeartbeat = process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+    const origAdvFindOneAndUpdate = RoundAdvancement.findOneAndUpdate;
+    const origSubmissionUpdateMany = Submission.updateMany;
+
+    process.env.ROUND_ADVANCEMENT_LEASE_MS = "400";
+    process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = "30";
+
+    // Spin up a second isolated router instance to simulate a competing worker process
+    const { once } = require("node:events");
+    const express = require("express");
+    const { errorHandler } = require("../utils/errorHandler");
+    const roundsPath = require.resolve("../routes/rounds");
+    const cachedRounds = require.cache[roundsPath];
+    delete require.cache[roundsPath];
+    let secondRoundsRouter;
+    try {
+      secondRoundsRouter = require("../routes/rounds");
+    } finally {
+      if (cachedRounds) require.cache[roundsPath] = cachedRounds;
+      else delete require.cache[roundsPath];
+    }
+    const secondApp = express();
+    secondApp.use(express.json());
+    secondApp.use("/api/rounds", secondRoundsRouter);
+    secondApp.use(errorHandler);
+    const secondServer = secondApp.listen(0, "127.0.0.1");
+    await once(secondServer, "listening");
+    const secondBaseUrl = `http://127.0.0.1:${secondServer.address().port}`;
+
+    const tBase = new Date("2026-06-05T10:00:00.000Z");
+    advancementStore = [];
+    updateManyCalls = [];
+    submissionsStore = [
+      {
+        _id: "507f1f77bcf86cd799439901",
+        event: eventId,
+        round: round1Id,
+        participant: part1Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 90,
+        aiProcessedAt: tBase,
+      },
+      {
+        _id: "507f1f77bcf86cd799439902",
+        event: eventId,
+        round: round1Id,
+        participant: part2Id,
+        status: "screened",
+        shortlistStatus: "pending",
+        screeningStatus: "completed",
+        aiScore: 40,
+        aiProcessedAt: tBase,
+      },
+    ];
+
+    let releaseWorker1;
+    let renewalErrorCalls = 0;
+    const worker1Paused = new Promise((resolve) => {
+      let pausedOnce = false;
+      onSubmissionFind = async () => {
+        if (!pausedOnce) {
+          pausedOnce = true;
+          resolve();
+          await new Promise((r) => {
+            releaseWorker1 = r;
+          });
+        }
+      };
+    });
+
+    const firstRenewalFailed = new Promise((resolve) => {
+      RoundAdvancement.findOneAndUpdate = async (filter, update, options) => {
+        if (update?.$set?.leaseExpiresAt) {
+          renewalErrorCalls += 1;
+          resolve();
+          throw new Error("Simulated MongoDB error during lease renewal");
+        }
+        return origAdvFindOneAndUpdate(filter, update, options);
+      };
+    });
+
+    try {
+      const worker1Promise = advanceRound(round1Id);
+      await worker1Paused;
+      await firstRenewalFailed;
+
+      // Wait across multiple heartbeat intervals to verify heartbeat stopped after the renewal failure
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(
+        renewalErrorCalls,
+        1,
+        "Heartbeat must stop immediately after a lease-renewal DB error"
+      );
+
+      // While the claim is still active/unexpired, a competing worker must be rejected with 409
+      const competingRes = await fetch(
+        `${secondBaseUrl}/api/rounds/${round1Id}/advance`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${signToken(adminId)}` },
+        }
+      );
+      assert.equal(competingRes.status, 409);
+      assert.equal(advancementStore.length, 1);
+      assert.equal(advancementStore[0].status, "in_progress");
+
+      // Resume Worker 1 -> fails closed (409) without making progression writes or completing audit
+      releaseWorker1();
+      const worker1Res = await worker1Promise;
+      assert.equal(worker1Res.status, 409);
+      assert.match(worker1Res.json.message, /lease was lost/i);
+      assert.equal(updateManyCalls.length, 0);
+      assert.equal(submissionsStore[0].status, "screened");
+      assert.equal(submissionsStore[1].status, "screened");
+      assert.equal(
+        advancementStore.filter((a) => a.status === "completed").length,
+        0
+      );
+
+      // Also verify mid-mutation renewal failure halts subsequent progression writes
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      onSubmissionFind = null;
+      advancementStore = [];
+      updateManyCalls = [];
+      let updateBatchCount = 0;
+      let failNextRenewal = false;
+      RoundAdvancement.findOneAndUpdate = async (filter, update, options) => {
+        if (update?.$set?.leaseExpiresAt && failNextRenewal) {
+          renewalErrorCalls += 1;
+          throw new Error("Mid-mutation renewal DB failure");
+        }
+        return origAdvFindOneAndUpdate(filter, update, options);
+      };
+      Submission.findOneAndUpdate = (filter, update) => {
+      const idx = submissionsStore.findIndex((s) => matchesFilter(s, filter));
+      if (idx < 0) return makeQuery(null);
+      submissionsStore[idx] = {
+        ...submissionsStore[idx],
+        ...(update?.$set || {}),
+      };
+      return makeQuery({
+        ...submissionsStore[idx],
+        event: { _id: eventId, organizer: orgId },
+        participant: { _id: submissionsStore[idx].participant, name: "Competitor" },
+      });
+    };
+
+    Submission.updateMany = async (filter, update) => {
+        updateBatchCount += 1;
+        const result = await origSubmissionUpdateMany(filter, update);
+        if (updateBatchCount === 1) {
+          // Cause next verifyOwnership() before eliminateIds to hit a DB error
+          failNextRenewal = true;
+        }
+        return result;
+      };
+
+      const midFailRes = await advanceRound(round1Id);
+      assert.equal(midFailRes.status, 409);
+      assert.equal(
+        updateBatchCount,
+        1,
+        "Original worker must stop before executing second progression write batch"
+      );
+      assert.equal(submissionsStore[0].status, "shortlisted");
+      assert.equal(
+        submissionsStore[1].status,
+        "screened",
+        "Elimination batch must not run after lease renewal fails"
+      );
+      assert.equal(advancementStore[0].status, "failed");
+
+      // Genuinely expired claim remains recoverable by a competing worker
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      Submission.updateMany = origSubmissionUpdateMany;
+      submissionsStore[0].status = "screened";
+      submissionsStore[0].shortlistStatus = "pending";
+      submissionsStore[1].status = "screened";
+      submissionsStore[1].shortlistStatus = "pending";
+      advancementStore = [
+        {
+          _id: nextAuditId(),
+          round: round1Id,
+          status: "in_progress",
+          leaseOwnerToken: "expired-worker-token",
+          leaseExpiresAt: new Date(Date.now() - 5000),
+          createdAt: new Date(Date.now() - 10000),
+        },
+      ];
+
+      const recoveryRes = await fetch(
+        `${secondBaseUrl}/api/rounds/${round1Id}/advance`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${signToken(adminId)}` },
+        }
+      );
+      assert.equal(recoveryRes.status, 200);
+      assert.equal(advancementStore[0].status, "failed");
+      assert.equal(advancementStore[1].status, "completed");
+      assert.equal(submissionsStore[0].status, "shortlisted");
+      assert.equal(submissionsStore[1].status, "rejected");
+    } finally {
+      onSubmissionFind = null;
+      RoundAdvancement.findOneAndUpdate = origAdvFindOneAndUpdate;
+      Submission.updateMany = origSubmissionUpdateMany;
+      if (origLease === undefined) delete process.env.ROUND_ADVANCEMENT_LEASE_MS;
+      else process.env.ROUND_ADVANCEMENT_LEASE_MS = origLease;
+      if (origHeartbeat === undefined) delete process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS;
+      else process.env.ROUND_ADVANCEMENT_HEARTBEAT_MS = origHeartbeat;
+      secondServer.closeAllConnections?.();
+      await new Promise((resolve) => secondServer.close(resolve));
     }
   });
 });
