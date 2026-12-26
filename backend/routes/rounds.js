@@ -213,24 +213,10 @@ function isOmittedOrder(rawOrder) {
 }
 
 function parseExplicitOrder(rawOrder) {
-  if (typeof rawOrder === "number") {
-    return Number.isFinite(rawOrder)
-      ? { valid: true, value: rawOrder }
-      : { valid: false };
-  }
-
-  if (typeof rawOrder === "string") {
-    const trimmed = rawOrder.trim();
-    if (trimmed === "") {
-      return { valid: false };
-    }
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed)
-      ? { valid: true, value: parsed }
-      : { valid: false };
-  }
-
-  return { valid: false };
+  const value = typeof rawOrder === "string" ? Number(rawOrder.trim()) : rawOrder;
+  return Number.isSafeInteger(value) && value > 0
+    ? { valid: true, value }
+    : { valid: false };
 }
 
 function parseAutoAdvanceThreshold(rawThreshold) {
@@ -308,7 +294,7 @@ async function getNextAutomaticOrder(eventId) {
 
   return typeof latestRound?.order === "number" &&
     Number.isFinite(latestRound.order)
-    ? latestRound.order + 1
+    ? Math.max(1, Math.floor(latestRound.order) + 1) // older data may hold 0 or 1.5
     : 1;
 }
 
@@ -438,7 +424,7 @@ router.post(
         const parsedOrder = parseExplicitOrder(order);
         if (!parsedOrder.valid) {
           return next(
-            new AppError("Round order must be a valid finite number.", 400)
+            new AppError("Round order must be a positive integer.", 400)
           );
         }
         explicitOrderValue = parsedOrder.value;
@@ -585,7 +571,7 @@ router.put(
           const parsedOrder = parseExplicitOrder(req.body.order);
           if (!parsedOrder.valid) {
             return next(
-              new AppError("Round order must be a valid finite number.", 400)
+              new AppError("Round order must be a positive integer.", 400)
             );
           }
           round.order = parsedOrder.value;
