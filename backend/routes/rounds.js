@@ -312,6 +312,16 @@ async function getNextAutomaticOrder(eventId) {
     : 1;
 }
 
+// Clients refetch through the authorized API, so the payload carries no round data.
+function notifyRoundsChanged(eventId) {
+  try {
+    const { getIO } = require("../socket");
+    getIO()?.to(`event_${eventId}`).emit("rounds_updated", { eventId: String(eventId) });
+  } catch (err) {
+    console.error("Socket emit rounds_updated error:", err);
+  }
+}
+
 // @route   GET /api/rounds/event/:eventId
 // @desc    Get rounds for an event, enforcing event visibility/status policy and round isPublic access control
 router.get("/event/:eventId", optionalAuth, async (req, res, next) => {
@@ -469,6 +479,7 @@ router.post(
 
         try {
           const round = await Round.create(roundData);
+          notifyRoundsChanged(event._id);
           return res.status(201).json({ success: true, round });
         } catch (err) {
           if (!isRoundOrderDuplicateError(err)) {
@@ -610,6 +621,7 @@ router.put(
         throw err;
       }
 
+      notifyRoundsChanged(round.event._id);
       res.status(200).json({ success: true, round });
     } catch (err) {
       next(err);
@@ -1170,6 +1182,7 @@ router.delete(
       }
 
       await round.deleteOne();
+      notifyRoundsChanged(round.event._id);
       res.status(200).json({ success: true, message: "Round deleted successfully." });
     } catch (err) {
       next(err);
