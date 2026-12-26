@@ -83,6 +83,12 @@ const roundSchema = new mongoose.Schema(
     autoAdvanceThreshold: {
       type: Number,
       default: 75,
+      min: [0, "autoAdvanceThreshold must be at least 0"],
+      max: [100, "autoAdvanceThreshold must be at most 100"],
+      validate: {
+        validator: (value) => value === undefined || Number.isFinite(value),
+        message: "autoAdvanceThreshold must be a finite number between 0 and 100",
+      },
     },
     scoringMode: {
       type: String,
