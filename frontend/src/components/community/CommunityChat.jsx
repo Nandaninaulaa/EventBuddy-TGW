@@ -9,6 +9,7 @@ import { getPollAvailability } from "../../utils/pollStatus.js";
 import { AuthContext } from "../../context/AuthContext";
 import { getSocket } from "../../services/socket";
 import { createChannelReplay } from "../../utils/channelReplay.js";
+import { applyCommunityReplayEvent } from "../../utils/communityReplayEvents.js";
 import { toast } from "react-hot-toast";
 import {
   DEFAULT_CHAT_PAGE_SIZE,
@@ -186,12 +187,15 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       storage: window.localStorage,
       key: `eventbuddy:cursor:${user?.id}:${community._id}:${activeChannel}`,
       refresh: () => fetchChannelData(community._id, activeChannel, requestId),
-      apply: ({ event, payload }) => {
-        if (event === "chat_message") handleNewMessage(payload);
-        if (event === "message_reaction") handleReaction(payload);
-        if (event === "poll_created") handlePollCreated(payload);
-        if (event === "poll_voted") handlePollVoted(payload);
-      },
+      apply: ({ event, payload }) => applyCommunityReplayEvent({
+        event,
+        payload,
+        channelId: activeChannel,
+        onMessage: handleNewMessage,
+        onReaction: handleReaction,
+        onPollCreated: handlePollCreated,
+        onPollVoted: handlePollVoted,
+      }),
       onError: () => {
         void fetchChannelData(community._id, activeChannel, requestId);
       },
@@ -200,10 +204,6 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     socket.on("socket_error", handleSocketError);
     socket.on("channel_resync_required", handleChannelResync);
     socket.on("access_revoked", handleAccessRevoked);
-    socket.on("chat_message", handleNewMessage);
-    socket.on("message_reaction", handleReaction);
-    socket.on("poll_created", handlePollCreated);
-    socket.on("poll_voted", handlePollVoted);
     socket.on("user_typing", handleUserTyping);
     socket.on("user_stop_typing", handleUserStopTyping);
 
@@ -221,10 +221,6 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       socket.off("socket_error", handleSocketError);
       socket.off("channel_resync_required", handleChannelResync);
       socket.off("access_revoked", handleAccessRevoked);
-      socket.off("chat_message", handleNewMessage);
-      socket.off("message_reaction", handleReaction);
-      socket.off("poll_created", handlePollCreated);
-      socket.off("poll_voted", handlePollVoted);
       socket.off("user_typing", handleUserTyping);
       socket.off("user_stop_typing", handleUserStopTyping);
     };
