@@ -38,7 +38,7 @@ class FakeSocket {
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const event = (cursor, payload = {}) => ({
-  room: "channel_community-general",
+  room: "channel_community_general",
   cursor,
   event: "chat_message",
   payload,
