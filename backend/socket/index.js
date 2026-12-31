@@ -1715,17 +1715,35 @@ const initSocket = (httpServer) => {
 };
 
 async function emitReplayable(room, event, payload) {
-  if (!io) return;
-  let cursor = null;
-  if (io.roomReliability) {
-    try {
-      cursor = await io.roomReliability.append(room, event, payload);
-    } catch (error) {
-      console.error("[Socket.io] Replay persistence failed:", error.message);
-    }
+  if (!io) return false;
+
+  // Never broadcast an event as replayable until Redis has durably accepted it.
+  // Otherwise connected clients would see an event that reconnecting clients
+  // could never recover from the replay stream.
+  if (!io.roomReliability) {
+    const error = new Error("Replay persistence is unavailable");
+    error.code = "REPLAY_PERSISTENCE_UNAVAILABLE";
+    throw error;
   }
+
+  let cursor;
+  try {
+    cursor = await io.roomReliability.append(room, event, payload);
+  } catch (cause) {
+    const error = new Error("Unable to persist replayable event", { cause });
+    error.code = "REPLAY_PERSISTENCE_FAILED";
+    throw error;
+  }
+
+  if (typeof cursor !== "string" || !cursor) {
+    const error = new Error("Redis did not return a replay cursor");
+    error.code = "REPLAY_PERSISTENCE_FAILED";
+    throw error;
+  }
+
   io.to(room).emit(event, payload);
-  if (cursor) io.to(room).emit("channel_replay_event", { room, cursor, event, payload });
+  io.to(room).emit("channel_replay_event", { room, cursor, event, payload });
+  return cursor;
 }
 
 const getIO = () => {
