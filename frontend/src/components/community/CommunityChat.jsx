@@ -114,6 +114,13 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       console.warn("[CommunityChat] Socket error:", err?.message);
     };
 
+    const handleChannelResync = (data) => {
+      const expectedRoom = `channel_${community._id}_${activeChannel}`;
+      if (data?.room === expectedRoom) {
+        void fetchChannelData(community._id, activeChannel, requestId);
+      }
+    };
+
     const handleAccessRevoked = (data) => {
       if (!data?.eventId || String(data.eventId) === String(eventId)) {
         setMessages([]);
@@ -191,6 +198,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
     });
     if (!socket.connected) void fetchChannelData(community._id, activeChannel, requestId);
     socket.on("socket_error", handleSocketError);
+    socket.on("channel_resync_required", handleChannelResync);
     socket.on("access_revoked", handleAccessRevoked);
     socket.on("chat_message", handleNewMessage);
     socket.on("message_reaction", handleReaction);
@@ -211,6 +219,7 @@ const CommunityChat = ({ eventId, isOrganizer }) => {
       });
       stopReplay();
       socket.off("socket_error", handleSocketError);
+      socket.off("channel_resync_required", handleChannelResync);
       socket.off("access_revoked", handleAccessRevoked);
       socket.off("chat_message", handleNewMessage);
       socket.off("message_reaction", handleReaction);
