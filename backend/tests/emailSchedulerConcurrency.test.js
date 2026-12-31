@@ -358,6 +358,102 @@ test("cancellation cannot change an email after a dispatcher has claimed it", as
   assert.equal(result.scheduledEmail.status, "sent");
 });
 
+test("an edit saved before the claim is what the dispatcher sends", async () => {
+  const model = createInMemoryModel(scheduledEmail({
+    event: "event-1",
+    targetAudience: "custom",
+    customRecipients: [recipients[0]],
+  }));
+  const delivered = [];
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    sendMail: async message => delivered.push(message),
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const edit = await dispatcher.editScheduledEmail({ _id: "scheduled-email-1", event: "event-1" }, {
+    subject: "Corrected reminder",
+    htmlContent: "<p>Corrected <strong>time</strong></p>",
+    customRecipients: [recipients[1]],
+  });
+  const result = await dispatcher.dispatchScheduledEmail("scheduled-email-1", { source: "cron" });
+
+  assert.equal(edit.edited, true);
+  assert.equal(result.scheduledEmail.status, "sent");
+  assert.deepEqual(delivered, [{
+    to: "bob@example.com",
+    subject: "Corrected reminder",
+    html: "<p>Corrected <strong>time</strong></p>",
+    text: "Corrected time",
+  }]);
+});
+
+test("an edit cannot change an email after a dispatcher has claimed it", async () => {
+  const model = createInMemoryModel(scheduledEmail({ event: "event-1" }));
+  const started = Promise.withResolvers();
+  const sendGate = Promise.withResolvers();
+  const subjects = [];
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => recipients,
+    sendMail: async ({ subject }) => {
+      subjects.push(subject);
+      started.resolve();
+      await sendGate.promise;
+    },
+    heartbeatIntervalMs: 60_000,
+  });
+
+  const dispatchPromise = dispatcher.dispatchScheduledEmail("scheduled-email-1", {
+    source: "cron",
+  });
+  await started.promise;
+
+  const edit = await dispatcher.editScheduledEmail(
+    { _id: "scheduled-email-1", event: "event-1" },
+    { subject: "Too late" }
+  );
+  assert.equal(edit.edited, false);
+  assert.equal(edit.status, "sending");
+
+  sendGate.resolve();
+  const result = await dispatchPromise;
+  assert.equal(result.scheduledEmail.status, "sent");
+  assert.equal(result.scheduledEmail.subject, "Event reminder");
+  assert.deepEqual(subjects, ["Event reminder", "Event reminder"]);
+});
+
+test("a cron run that already listed an email does not send it once an edit postpones it", async (context) => {
+  const cron = require("node-cron");
+  context.mock.method(cron, "schedule", () => ({}));
+  const { runDueScheduledEmails } = require("../utils/emailCron");
+  const model = createInMemoryModel(scheduledEmail({ event: "event-1" }));
+  let sendCount = 0;
+  const dispatcher = createScheduledEmailDispatcher({
+    model,
+    resolveRecipients: async () => recipients,
+    sendMail: async () => {
+      sendCount += 1;
+    },
+  });
+
+  const results = await runDueScheduledEmails(new Date("2025-01-01T00:01:00.000Z"), {
+    model,
+    dispatch: async (id, options) => {
+      await dispatcher.editScheduledEmail(
+        { _id: id, event: "event-1" },
+        { scheduledAt: new Date("2025-01-02T00:00:00.000Z") }
+      );
+      return dispatcher.dispatchScheduledEmail(id, options);
+    },
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0].claimed, false);
+  assert.equal(results[0].status, "scheduled");
+  assert.equal(sendCount, 0);
+});
+
 
 test("manual and cron dispatch preserve subject and HTML and generate identical readable text", async () => {
   const htmlContent = "<p>Hello <strong>there</strong> &amp; welcome.</p><p>Second line<br>Third line</p>";

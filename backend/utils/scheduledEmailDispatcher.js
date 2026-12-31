@@ -474,7 +474,27 @@ function createScheduledEmailDispatcher(options = {}) {
     };
   }
 
-  return { dispatchScheduledEmail, cancelScheduledEmail };
+  // Status and lease are part of the write, so an edit and a claim cannot both win.
+  async function editScheduledEmail({ _id, event }, changes) {
+    const editedEmail = await Model.findOneAndUpdate(
+      { _id, event, status: "scheduled", processingLeaseUntil: null },
+      { $set: changes },
+      { returnDocument: "after" }
+    );
+
+    if (editedEmail) {
+      return { edited: true, status: editedEmail.status, scheduledEmail: editedEmail };
+    }
+
+    const current = await Model.findById(_id);
+    return {
+      edited: false,
+      status: current ? current.status : "not_found",
+      scheduledEmail: current,
+    };
+  }
+
+  return { dispatchScheduledEmail, cancelScheduledEmail, editScheduledEmail };
 }
 
 const defaultDispatcher = createScheduledEmailDispatcher();
@@ -483,6 +503,7 @@ module.exports = {
   createScheduledEmailDispatcher,
   dispatchScheduledEmail: defaultDispatcher.dispatchScheduledEmail,
   cancelScheduledEmail: defaultDispatcher.cancelScheduledEmail,
+  editScheduledEmail: defaultDispatcher.editScheduledEmail,
   resolveRecipients,
   normalizeRecipients,
   countRecipientStates,

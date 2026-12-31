@@ -187,7 +187,8 @@ the boundary.
 1. Cancelled and completed rounds are terminal until explicitly edited. Set
    `schedulePaused: true` on creation or via organizer/admin
    `PUT /api/rounds/:roundId` to hold a manual status. Set it to false to
-   resume. Older records default to automatic scheduling.
+   resume. Organizers can also use "Pause automatic schedule" in the Round
+   Manager form. Older records default to automatic scheduling.
 2. A missing, draft, cancelled or completed parent event freezes its rounds.
    Published and ongoing events wait for eventStart. Delaying an event does
    not shift round dates. When it starts, elapsed rounds go straight to completed.
@@ -215,3 +216,19 @@ Archiving is permanent. Both keep the response table and CSV export available.
   the questions before its response is written. If that write fails, the lock
   remains. Forms with existing responses also reject question changes. Create
   a new form to collect answers to different questions.
+
+## Editing scheduled emails
+
+Event owners and admins can correct a scheduled email until a worker claims it.
+
+- `PUT /api/email-scheduler/:id` accepts any of `subject`, `htmlContent`,
+  `targetAudience`, `customRecipients` and `scheduledAt`. Omitted fields keep
+  their value and other fields are ignored. The plain-text version is built from
+  `htmlContent` when the email is sent.
+- Values follow the same rules as scheduling a new email. A new `scheduledAt`
+  must also be in the future.
+- Only records with status `scheduled` and no processing lease can change. That
+  check is part of the write, so an edit and a worker cannot both win. Any other
+  record answers 409 and keeps its content and delivery history. This includes
+  failed emails waiting for a retry, because some recipients may already have
+  the original text.

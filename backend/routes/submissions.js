@@ -9,6 +9,11 @@ const Track = require("../models/Track");
 const Round = require("../models/Round");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const {
+  DEFAULT_LIST_PAGE_SIZE,
+  MAX_LIST_PAGE_SIZE,
+  parsePaginationQuery,
+} = require("../utils/pagination");
 const { upload, validateFileContent } = require("../middlewares/fileUpload");
 const storageService = require("../utils/storageService");
 const screeningQueue = require("../utils/screeningQueue");
@@ -18,6 +23,9 @@ const {
   applySubmissionStatusTransition,
   isEligibleForAiShortlist,
 } = require("../utils/shortlistEligibility");
+const {
+  buildNextScreeningHistory,
+} = require("../utils/screeningHistory");
 const { sendMailHelper } = require("../utils/emailService");
 const {
   getRegistrationSeatCount,
@@ -44,6 +52,12 @@ const updateSubmissionStatusSchema = z.object({
     }),
   }),
 });
+
+// Arrays and objects from the query string fail the string check, so only a plain ID reaches MongoDB.
+const belongsToEvent = async (Model, id, eventId) =>
+  typeof id === "string" &&
+  isObjectIdOrHexString(id) &&
+  (await Model.exists({ _id: { $eq: id }, event: eventId })) !== null;
 
 // Lazy load export libraries
 let ExcelJS = null;
@@ -446,64 +460,101 @@ router.post(
   }
 );
 
+async function queueSingleSubmissionScreening(req, res, next, successMessage) {
+  try {
+    const submission = await Submission.findById(req.params.id).populate("event");
+    if (!submission) {
+      return next(new AppError("Submission not found.", 404));
+    }
+
+    // Ownership check (or system admin)
+    if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
+      return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
+    }
+
+    if (submission.status === "screening" && screeningQueue.hasActiveLease(submission)) {
+      return next(new AppError("AI screening is already in progress for this submission.", 409));
+    }
+
+    const wasShortlisted = isSubmissionShortlisted(submission);
+    const nextHistory =
+      submission.status !== "screening" &&
+      submission.aiAnalysis &&
+      submission.aiAnalysis.screenedAt
+        ? buildNextScreeningHistory(submission)
+        : null;
+
+    const filter =
+      submission.status === "screening"
+        ? { _id: submission._id, status: "screening", screeningLeaseToken: submission.screeningLeaseToken ?? null }
+        : { _id: submission._id, status: { $ne: "screening" } };
+
+    const updatedSubmission = await Submission.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          status: "screening_pending",
+          shortlistStatus: "pending",
+          screeningStatus: "queued",
+          screeningAttempts: 0,
+          screeningClaimedAt: null,
+          screeningLeaseToken: null,
+          screeningRetryAt: null,
+          screeningLastError: null,
+          screeningFailedAt: null,
+          manualDecision: {
+            status: null,
+            decidedBy: null,
+            decidedAt: null,
+          },
+          ...(nextHistory !== null
+            ? { "aiAnalysis.screeningHistory": nextHistory }
+            : {}),
+        },
+      },
+      { new: true }
+    );
+
+    if (!updatedSubmission) {
+      return next(new AppError("AI screening is already in progress for this submission.", 409));
+    }
+
+    if (wasShortlisted) {
+      try {
+        const { revokeShortlistAccessForRecord } = require("../socket");
+        if (typeof revokeShortlistAccessForRecord === "function") {
+          await revokeShortlistAccessForRecord(updatedSubmission);
+        }
+      } catch (revErr) {
+        console.error("Socket revocation error on screen reset:", revErr);
+      }
+    }
+
+    await screeningQueue.enqueue(updatedSubmission._id);
+
+    res.status(200).json({
+      success: true,
+      message: successMessage,
+      submission: updatedSubmission,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 // @route   POST /api/submissions/:id/screen
 // @desc    Run AI evaluation on a submission (Organizer only)
 router.post(
   "/:id/screen",
   protect,
   authorize("organizer", "admin"),
-  async (req, res, next) => {
-    try {
-      const submission = await Submission.findById(req.params.id).populate("event");
-      if (!submission) {
-        return next(new AppError("Submission not found.", 404));
-      }
-
-      // Ownership check (or system admin)
-      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
-        return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
-      }
-
-      // Archive previous screening report in history list if exists
-      if (submission.aiAnalysis && submission.aiAnalysis.screenedAt) {
-        const historyItem = { ...submission.aiAnalysis };
-        delete historyItem.screeningHistory;
-        submission.aiAnalysis.screeningHistory.push(historyItem);
-      }
-
-      const transition = applySubmissionStatusTransition(
-        submission,
-        "screening_pending"
-      );
-      submission.manualDecision = {
-        status: null,
-        decidedBy: null,
-        decidedAt: null,
-      };
-      await submission.save();
-
-      if (transition.lostShortlist) {
-        try {
-          const { revokeShortlistAccessForRecord } = require("../socket");
-          if (typeof revokeShortlistAccessForRecord === "function") {
-            await revokeShortlistAccessForRecord(submission);
-          }
-        } catch (revErr) {
-          console.error("Socket revocation error on screen reset:", revErr);
-        }
-      }
-
-      screeningQueue.enqueue(submission._id);
-
-      res.status(200).json({
-        success: true,
-        message: "AI screening queued and processing in the background.",
-        submission
-      });
-    } catch (err) {
-      next(err);
-    }
-  }
+  (req, res, next) =>
+    queueSingleSubmissionScreening(
+      req,
+      res,
+      next,
+      "AI screening queued and processing in the background."
+    )
 );
 
 // @route   POST /api/submissions/:id/re-screen
@@ -512,60 +563,13 @@ router.post(
   "/:id/re-screen",
   protect,
   authorize("organizer", "admin"),
-  async (req, res, next) => {
-    try {
-      const submission = await Submission.findById(req.params.id).populate("event");
-      if (!submission) {
-        return next(new AppError("Submission not found.", 404));
-      }
-
-      // Ownership check (or system admin)
-      if (req.user.role !== "admin" && submission.event.organizer.toString() !== req.user._id.toString()) {
-        return next(new AppError("Not authorized to evaluate submissions for this event.", 403));
-      }
-
-      // Archive previous screening report in history list
-      if (submission.aiAnalysis && submission.aiAnalysis.screenedAt) {
-        const historyItem = { ...submission.aiAnalysis };
-        delete historyItem.screeningHistory; // avoid circular nesting
-        submission.aiAnalysis.screeningHistory.push(historyItem);
-      }
-
-      // Reset fields and set to screening pending
-      const transition = applySubmissionStatusTransition(
-        submission,
-        "screening_pending"
-      );
-      submission.manualDecision = {
-        status: null,
-        decidedBy: null,
-        decidedAt: null,
-      };
-      await submission.save();
-
-      if (transition.lostShortlist) {
-        try {
-          const { revokeShortlistAccessForRecord } = require("../socket");
-          if (typeof revokeShortlistAccessForRecord === "function") {
-            await revokeShortlistAccessForRecord(submission);
-          }
-        } catch (revErr) {
-          console.error("Socket revocation error on screen reset:", revErr);
-        }
-      }
-
-      // Enqueue for processing
-      screeningQueue.enqueue(submission._id);
-
-      res.status(200).json({
-        success: true,
-        message: "AI screening reset. Re-evaluation is processing in the background.",
-        submission
-      });
-    } catch (err) {
-      next(err);
-    }
-  }
+  (req, res, next) =>
+    queueSingleSubmissionScreening(
+      req,
+      res,
+      next,
+      "AI screening reset. Re-evaluation is processing in the background."
+    )
 );
 
 // @route   POST /api/submissions/event/:eventId/ai-shortlist
@@ -711,6 +715,12 @@ router.post(
 
       for (const sub of submissions) {
         const transition = applySubmissionStatusTransition(sub, "screening_pending");
+        const nextHistory =
+          sub.status !== "screening" &&
+          sub.aiAnalysis &&
+          sub.aiAnalysis.screenedAt
+            ? buildNextScreeningHistory(sub)
+            : null;
         const queuedSubmission = await Submission.findOneAndUpdate(
           { _id: sub._id, status: { $ne: "screening" } },
           {
@@ -729,6 +739,9 @@ router.post(
                 decidedBy: null,
                 decidedAt: null,
               },
+              ...(nextHistory !== null
+                ? { "aiAnalysis.screeningHistory": nextHistory }
+                : {}),
             },
           },
           { new: true }
@@ -799,7 +812,7 @@ router.get(
 );
 
 // @route   GET /api/submissions/event/:eventId
-// @desc    List all submissions for an event (Organizer only, owner check)
+// @desc    List submissions for an event, optionally of one round and/or track (Organizer only, owner check)
 router.get(
   "/event/:eventId",
   protect,
@@ -814,13 +827,31 @@ router.get(
         return next(new AppError("Not authorized to view submissions for this event.", 403));
       }
 
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 20;
-      const skip = (page - 1) * limit;
+      const pagination = parsePaginationQuery(req.query, {
+        defaultLimit: DEFAULT_LIST_PAGE_SIZE,
+        maxLimit: MAX_LIST_PAGE_SIZE,
+      });
+      if (pagination.error) {
+        return next(new AppError(pagination.error, 400));
+      }
+      const { page, limit, skip } = pagination;
 
-      const totalCount = await Submission.countDocuments({ event: req.params.eventId });
-      const submissions = await Submission.find({ event: req.params.eventId })
+      const { roundId = "", trackId = "" } = req.query;
+      if (roundId !== "" && !(await belongsToEvent(Round, roundId, event._id))) {
+        return next(new AppError("Invalid round for this event.", 400));
+      }
+      if (trackId !== "" && !(await belongsToEvent(Track, trackId, event._id))) {
+        return next(new AppError("Invalid track for this event.", 400));
+      }
+
+      const filter = { event: event._id };
+      if (roundId) filter.round = { $eq: roundId };
+      if (trackId) filter.track = { $eq: trackId };
+
+      const totalCount = await Submission.countDocuments(filter);
+      const submissions = await Submission.find(filter)
         .populate("participant", "name email avatar")
+        .populate("round", "name")
         .populate("track", "name")
         .sort({ submittedAt: -1 })
         .skip(skip)

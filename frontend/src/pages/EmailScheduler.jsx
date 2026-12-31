@@ -1,7 +1,11 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import api from "../services/api";
 import { toast } from "react-hot-toast";
+import {
+  mergeScheduledEmailPage,
+  SCHEDULED_EMAIL_PAGE_SIZE,
+} from "../utils/scheduledEmailHistory";
 import {
   Mail,
   Clock,
@@ -16,7 +20,17 @@ import {
   RefreshCw,
   Zap,
   Inbox,
+  Edit2,
+  Save,
 } from "lucide-react";
+import {
+  EMPTY_EMAIL_FORM,
+  getEditLockedReason,
+  getEmailChanges,
+  parseCustomRecipients,
+  toEmailForm,
+  toEmailPayload,
+} from "../utils/scheduledEmailEditing";
 
 const AUDIENCE_OPTIONS = [
   { value: "all_registered", label: "All Registered Participants" },
@@ -67,47 +81,95 @@ const EmailScheduler = () => {
   const [targetAudience, setTargetAudience] = useState("all_registered");
   const [customEmails, setCustomEmails] = useState("");
   const [scheduledAt, setScheduledAt] = useState("");
+  const form = { subject, htmlContent, targetAudience, customEmails, scheduledAt };
+
+  // Edit state
+  const [editing, setEditing] = useState(null);
+  const subjectRef = useRef(null);
+  const draftRef = useRef(null);
+  const returnToRef = useRef(null);
 
   // List state
   const [emails, setEmails] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalCount, setHistoryTotalCount] = useState(0);
+  const [historyHasMore, setHistoryHasMore] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [sendingNow, setSendingNow] = useState(false);
   const [actionLoading, setActionLoading] = useState(null);
 
-  const fetchEmails = async () => {
+  const fetchEmails = async ({ page = 1, append = false } = {}) => {
     try {
-      setLoading(true);
-      const res = await api.get(`/email-scheduler/event/${id}`);
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      const res = await api.get(`/email-scheduler/event/${id}`, {
+        params: { page, limit: SCHEDULED_EMAIL_PAGE_SIZE },
+      });
       if (res.data && res.data.success) {
-        setEmails(res.data.scheduledEmails);
+        const incoming = res.data.scheduledEmails || [];
+        setEmails((prev) => (append ? mergeScheduledEmailPage(prev, incoming) : incoming));
+        setHistoryPage(res.data.currentPage || page);
+        setHistoryTotalCount(res.data.totalCount ?? incoming.length);
+        setHistoryHasMore(Boolean(res.data.hasMore));
       }
     } catch (err) {
       // Error handled by interceptor
     } finally {
       setLoading(false);
+      setLoadingMore(false);
     }
+  };
+
+  const handleLoadMoreEmails = () => {
+    if (loadingMore || !historyHasMore) return;
+    fetchEmails({ page: historyPage + 1, append: true });
   };
 
   useEffect(() => {
     fetchEmails();
   }, [id]);
 
-  const parseCustomRecipients = (text) => {
-    return text
-      .split(",")
-      .map((e) => e.trim())
-      .filter((e) => e.length > 0)
-      .map((email) => ({ email, name: "" }));
+  // Saving reloads the table, so wait for its rows before moving focus back.
+  useEffect(() => {
+    if (loading || editing || !returnToRef.current) return;
+    document.getElementById(returnToRef.current)?.focus();
+    returnToRef.current = null;
+  }, [loading, editing]);
+
+  const fillForm = (values) => {
+    setSubject(values.subject);
+    setHtmlContent(values.htmlContent);
+    setTargetAudience(values.targetAudience);
+    setCustomEmails(values.customEmails);
+    setScheduledAt(values.scheduledAt);
   };
 
-  const resetForm = () => {
-    setSubject("");
-    setHtmlContent("");
-    setTargetAudience("all_registered");
-    setCustomEmails("");
-    setScheduledAt("");
+  const resetForm = () => fillForm(EMPTY_EMAIL_FORM);
+
+  const startEditing = (email) => {
+    // A half-written new email comes back when the edit ends.
+    if (!editing) draftRef.current = form;
+    setEditing(email);
+    fillForm(toEmailForm(email));
+    subjectRef.current?.focus();
+    // Safari moves focus here without scrolling to it.
+    subjectRef.current?.scrollIntoView({ block: "center" });
   };
+
+  const stopEditing = () => {
+    returnToRef.current = `email-${editing._id}`;
+    setEditing(null);
+    fillForm(draftRef.current);
+  };
+
+  // A worker may have claimed the email since the edit began, so check the latest row.
+  const editLockedReason = editing &&
+    getEditLockedReason(emails.find((email) => email._id === editing._id) || editing);
 
   const handleScheduleEmail = async (e) => {
     e.preventDefault();
@@ -122,27 +184,31 @@ const EmailScheduler = () => {
       return;
     }
 
+    const payload = editing ? getEmailChanges(editing, form) : toEmailPayload(form);
+    if (editing && Object.keys(payload).length === 0) {
+      toast("No changes to save.");
+      stopEditing();
+      return;
+    }
+
     try {
       setScheduling(true);
-      const payload = {
-        subject: subject.trim(),
-        htmlContent: htmlContent.trim(),
-        targetAudience,
-        scheduledAt,
-      };
-
-      if (targetAudience === "custom") {
-        payload.customRecipients = parseCustomRecipients(customEmails);
-      }
-
-      const res = await api.post(`/email-scheduler/event/${id}`, payload);
+      const res = editing
+        ? await api.put(`/email-scheduler/${editing._id}`, payload)
+        : await api.post(`/email-scheduler/event/${id}`, payload);
       if (res.data && res.data.success) {
-        toast.success("Email scheduled successfully!");
-        resetForm();
+        toast.success(res.data.message);
+        if (editing) stopEditing();
+        else resetForm();
         fetchEmails();
       }
     } catch (err) {
       // Error handled by interceptor
+      if (editing && err.response?.status === 409) {
+        // The refusal locks the form, the reloaded list may not hold this row.
+        setEditing({ ...editing, status: "sending" });
+        fetchEmails();
+      }
     } finally {
       setScheduling(false);
     }
@@ -271,16 +337,20 @@ const EmailScheduler = () => {
         <div className="glass-card p-6 border border-white/5 bg-white/[0.01] space-y-6">
           <div className="flex items-center gap-2 border-b border-white/5 pb-3">
             <Zap className="h-5 w-5 text-violet-400" />
-            <h3 className="font-bold text-sm">Compose Email</h3>
+            <h3 id="compose-heading" className="font-bold text-sm">
+              {editing ? "Edit Scheduled Email" : "Compose Email"}
+            </h3>
           </div>
 
-          <form className="space-y-5">
+          <form aria-labelledby="compose-heading" className="space-y-5">
             {/* Subject */}
             <div className="space-y-1.5">
-              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <label htmlFor="email-subject" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Email Subject *
               </label>
               <input
+                id="email-subject"
+                ref={subjectRef}
                 type="text"
                 value={subject}
                 onChange={(e) => setSubject(e.target.value)}
@@ -363,45 +433,63 @@ const EmailScheduler = () => {
               </div>
             )}
 
+            {editLockedReason && (
+              <p role="alert" className="text-xs text-amber-400">
+                {editLockedReason}. Your changes were not saved.
+              </p>
+            )}
+
             {/* Action Buttons */}
             <div className="flex flex-col sm:flex-row gap-3 pt-2">
               <button
                 type="button"
                 onClick={handleScheduleEmail}
-                disabled={scheduling || sendingNow}
+                disabled={scheduling || sendingNow || Boolean(editLockedReason)}
                 className="flex-1 py-3 bg-gradient-to-r from-violet-600 to-violet-500 hover:opacity-95 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-2 shadow-md shadow-violet-600/10 transition-all"
               >
                 {scheduling ? (
                   <>
                     <RefreshCw className="h-4 w-4 animate-spin" />
-                    <span>Scheduling...</span>
+                    <span>{editing ? "Saving..." : "Scheduling..."}</span>
                   </>
                 ) : (
                   <>
-                    <Calendar className="h-4 w-4" />
-                    <span>Schedule Email</span>
+                    {editing ? <Save className="h-4 w-4" /> : <Calendar className="h-4 w-4" />}
+                    <span>{editing ? "Save Changes" : "Schedule Email"}</span>
                   </>
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={handleSendNowCompose}
-                disabled={scheduling || sendingNow}
-                className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:opacity-95 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-2 shadow-md shadow-emerald-600/10 transition-all"
-              >
-                {sendingNow ? (
-                  <>
-                    <RefreshCw className="h-4 w-4 animate-spin" />
-                    <span>Sending...</span>
-                  </>
-                ) : (
-                  <>
-                    <Send className="h-4 w-4" />
-                    <span>Send Now</span>
-                  </>
-                )}
-              </button>
+              {editing ? (
+                <button
+                  type="button"
+                  onClick={stopEditing}
+                  disabled={scheduling}
+                  className="flex-1 py-3 bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-2 transition-all"
+                >
+                  <X className="h-4 w-4" />
+                  <span>Cancel Edit</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSendNowCompose}
+                  disabled={scheduling || sendingNow}
+                  className="flex-1 py-3 bg-gradient-to-r from-emerald-600 to-emerald-500 hover:opacity-95 text-white font-bold rounded-xl text-xs uppercase tracking-wider disabled:opacity-50 flex items-center justify-center gap-2 shadow-md shadow-emerald-600/10 transition-all"
+                >
+                  {sendingNow ? (
+                    <>
+                      <RefreshCw className="h-4 w-4 animate-spin" />
+                      <span>Sending...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-4 w-4" />
+                      <span>Send Now</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </form>
         </div>
@@ -412,11 +500,11 @@ const EmailScheduler = () => {
             <div className="flex items-center gap-2">
               <Inbox className="h-5 w-5 text-emerald-400" />
               <h3 className="font-bold text-sm">
-                Email Campaign History ({emails.length})
+                Email Campaign History ({historyTotalCount})
               </h3>
             </div>
             <button
-              onClick={fetchEmails}
+              onClick={() => fetchEmails()}
               className="px-3 py-1.5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[10px] font-bold uppercase flex items-center gap-1 transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
@@ -457,11 +545,15 @@ const EmailScheduler = () => {
                   {emails.map((email) => {
                     const statusInfo = STATUS_CONFIG[email.status] || STATUS_CONFIG.scheduled;
                     const StatusIcon = statusInfo.icon;
+                    const lockedReason = getEditLockedReason(email);
+                    const isEditing = editing?._id === email._id;
 
                     return (
                       <tr
                         key={email._id}
-                        className="hover:bg-white/[0.02] group"
+                        id={`email-${email._id}`}
+                        tabIndex={-1}
+                        className={`hover:bg-white/[0.02] group ${isEditing ? "bg-violet-500/5" : ""}`}
                       >
                         <td className="py-3.5 font-bold text-slate-200 max-w-[200px] truncate" title={email.subject}>
                           {email.subject}
@@ -491,22 +583,33 @@ const EmailScheduler = () => {
                         </td>
                         <td className="py-3.5 text-right">
                           <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => startEditing(email)}
+                              disabled={Boolean(lockedReason) || isEditing || scheduling || sendingNow || actionLoading === email._id}
+                              className="px-2.5 py-1 bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/20 rounded-lg text-[10px] font-bold uppercase text-violet-400 transition-all disabled:bg-white/5 disabled:border-white/10 disabled:text-slate-500 disabled:cursor-not-allowed flex items-center gap-1"
+                              title={lockedReason || "Edit this email"}
+                              aria-label={`Edit ${email.subject}`}
+                            >
+                              <Edit2 className="h-3 w-3" />
+                              Edit
+                            </button>
                             {email.status === "scheduled" && (
                               <>
                                 <button
                                   onClick={() => handleSendNow(email._id)}
-                                  disabled={actionLoading === email._id}
+                                  disabled={actionLoading === email._id || isEditing}
                                   className="px-2.5 py-1 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 rounded-lg text-[10px] font-bold uppercase text-emerald-400 transition-all disabled:opacity-50 flex items-center gap-1"
-                                  title="Send immediately"
+                                  title={isEditing ? "Save or cancel your edit first" : "Send immediately"}
                                 >
                                   <Send className="h-3 w-3" />
                                   Send
                                 </button>
                                 <button
                                   onClick={() => handleCancel(email._id)}
-                                  disabled={actionLoading === email._id}
+                                  disabled={actionLoading === email._id || isEditing}
                                   className="px-2.5 py-1 bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 rounded-lg text-[10px] font-bold uppercase text-red-400 transition-all disabled:opacity-50 flex items-center gap-1"
-                                  title="Cancel this email"
+                                  title={isEditing ? "Save or cancel your edit first" : "Cancel this email"}
                                 >
                                   <X className="h-3 w-3" />
                                   Cancel
@@ -524,18 +627,33 @@ const EmailScheduler = () => {
                                 Retry
                               </button>
                             )}
-                            {(email.status === "sent" || email.status === "cancelled" || email.status === "sending") && (
-                              <span className="text-[10px] text-slate-500 italic">
-                                {email.status === "sending" ? "In progress" : "No actions"}
-                              </span>
-                            )}
                           </div>
+                          {lockedReason && (
+                            <p className="mt-1 text-[10px] text-slate-400">{lockedReason}</p>
+                          )}
                         </td>
                       </tr>
                     );
                   })}
                 </tbody>
               </table>
+            </div>
+          )}
+          {!loading && emails.length > 0 && (historyHasMore || historyTotalCount > emails.length) && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+              <span className="text-xs text-slate-400">
+                Showing {emails.length} of {historyTotalCount} campaigns
+              </span>
+              {historyHasMore && (
+                <button
+                  type="button"
+                  onClick={handleLoadMoreEmails}
+                  disabled={loadingMore}
+                  className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white transition-all disabled:opacity-50"
+                >
+                  {loadingMore ? "Loading..." : "Load more history"}
+                </button>
+              )}
             </div>
           )}
         </div>

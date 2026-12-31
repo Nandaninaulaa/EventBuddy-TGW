@@ -591,4 +591,62 @@ describe("Team matching integration tests", () => {
       assert.match(body.message, /invalid matching response/i);
     }
   });
+
+  test("returns bounded metadata when AI suggestions succeed", async () => {
+    const { response, body } = await requestAiSuggestionsWith(
+      JSON.stringify({
+        rankedMatches: [
+          { id: "team-request-2", compatibilityScore: 88, reason: "Strong backend overlap." },
+        ],
+        overallAdvice: "Agree on a stack early.",
+      })
+    );
+    assert.equal(response.status, 200);
+    assert.equal(body.bounded, false);
+    assert.equal(body.evaluatedCount, 1);
+    assert.equal(body.eligibleCount, 1);
+  });
+
+  test("returns 502 when the provider reports a context-limit error", async () => {
+    createTeamRequest({
+      _id: "team-request-1",
+      event: event._id,
+      participant: "user-one",
+      skills: ["React"],
+      lookingFor: ["Node.js"],
+      status: "seeking",
+    });
+    const candidate = createTeamRequest({
+      _id: "team-request-2",
+      event: event._id,
+      participant: "user-two",
+      skills: ["Node.js"],
+      lookingFor: ["React"],
+      status: "seeking",
+    });
+    candidate.participant = users["user-two"];
+
+    const stubbedCreate = openRouterClient.chat.completions.create;
+    openRouterClient.chat.completions.create = async () => {
+      aiCalls += 1;
+      throw new Error("This model's maximum context length is 8192 tokens");
+    };
+
+    try {
+      const response = await fetch(
+        `${baseUrl}/api/matching/event/event-1/ai-suggest`,
+        {
+          method: "POST",
+          headers: headersFor("user-one"),
+          body: JSON.stringify({}),
+        }
+      );
+      const body = await response.json();
+      assert.equal(response.status, 502);
+      assert.match(body.message, /context limit/i);
+      assert.equal(aiCalls, 1);
+    } finally {
+      openRouterClient.chat.completions.create = stubbedCreate;
+    }
+  });
 });

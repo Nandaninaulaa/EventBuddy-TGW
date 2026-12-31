@@ -12,6 +12,9 @@ const {
   ROUND_DATE_FIELDS,
   parseAndValidateRoundDates,
 } = require("../utils/roundDates");
+const {
+  validateAndNormalizeRoundRubrics,
+} = require("../utils/roundRubricValidation");
 const { evaluateRoundProgression } = require("../utils/roundProgression");
 
 const MAX_AUTO_ORDER_ATTEMPTS = 5;
@@ -374,6 +377,7 @@ router.post(
         status,
         scoringMode,
         autoAdvanceThreshold,
+        rubrics,
       } = req.body;
 
       if (status !== undefined && !ROUND_STATUSES.includes(status)) {
@@ -434,6 +438,21 @@ router.post(
         return next(new AppError("schedulePaused must be a boolean.", 400));
       }
 
+      let normalizedRubrics;
+      if (rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
+      }
+
       const roundData = {
         event: req.params.eventId,
         name,
@@ -456,6 +475,12 @@ router.post(
       }
       if (parsedThreshold !== undefined) {
         roundData.autoAdvanceThreshold = parsedThreshold;
+      }
+
+      // Only attach rubrics when explicitly provided so omitted POST requests keep
+      // the payload shape expected by existing route mocks and schema defaults.
+      if (rubrics !== undefined) {
+        roundData.rubrics = normalizedRubrics;
       }
 
       for (let attempt = 0; attempt < MAX_AUTO_ORDER_ATTEMPTS; attempt++) {
@@ -521,6 +546,21 @@ router.put(
 
       if (req.body.schedulePaused !== undefined && typeof req.body.schedulePaused !== "boolean") {
         return next(new AppError("schedulePaused must be a boolean.", 400));
+      }
+
+      let normalizedRubrics;
+      if (req.body.rubrics !== undefined) {
+        const rubricCheck = validateAndNormalizeRoundRubrics(req.body.rubrics);
+        if (!rubricCheck.valid) {
+          return next(
+            new AppError(
+              rubricCheck.errors[0].message,
+              400,
+              rubricCheck.errors
+            )
+          );
+        }
+        normalizedRubrics = rubricCheck.value;
       }
 
       if (
@@ -591,6 +631,10 @@ router.put(
           round[field] = dateCheck.dates[field];
         }
       });
+
+      if (req.body.rubrics !== undefined) {
+        round.rubrics = normalizedRubrics;
+      }
 
 
       try {
@@ -1165,6 +1209,16 @@ router.delete(
       if (!round.event) return next(new AppError("Event not found.", 404));
       if (req.user.role !== "admin" && round.event.organizer.toString() !== req.user._id.toString()) {
         return next(new AppError("Not authorized to delete this round.", 403));
+      }
+
+      const linkedSubmissions = await Submission.countDocuments({ round: round._id });
+      if (linkedSubmissions > 0) {
+        return next(
+          new AppError(
+            `Cannot delete round "${round.name || round._id}" because ${linkedSubmissions} submission(s) reference it.`,
+            409
+          )
+        );
       }
 
       await round.deleteOne();

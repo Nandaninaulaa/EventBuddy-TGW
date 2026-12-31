@@ -7,6 +7,13 @@ const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
 const openRouterClient = require("../utils/openRouterClient");
 const { parseAiJson, sanitizeAiMatchResult } = require("../utils/aiMatchValidation");
+const {
+  AI_MATCH_SYSTEM_PROMPT,
+  getAiMatchBudget,
+  buildAiMatchUserPrompt,
+  selectAiMatchCandidates,
+  isProviderContextLimitError,
+} = require("../utils/aiMatchCandidates");
 
 // @route   POST /api/matching/event/:eventId
 // @desc    Create or update a team-seeking request (Participant only)
@@ -161,29 +168,38 @@ router.post(
         preferredTrack: myRequest.preferredTrack
       };
 
+      const selection = selectAiMatchCandidates(
+        myProfile,
+        seekerProfiles,
+        getAiMatchBudget()
+      );
+      const evaluatedSeekers = allSeekers.filter((seeker) =>
+        selection.candidates.some((candidate) => candidate.id === seeker._id.toString())
+      );
+
+      if (selection.candidates.length === 0) {
+        return res.status(200).json({
+          success: true,
+          suggestions: [],
+          overallAdvice: "",
+          bounded: true,
+          evaluatedCount: 0,
+          eligibleCount: selection.eligibleCount,
+          rationale: "No candidate fit inside the configured prompt budget.",
+        });
+      }
+
       const response = await openRouterClient.chat.completions.create({
         model: "openai/gpt-4o",
         max_tokens: 1024,
         messages: [
           {
             role: "system",
-            content: `You are an expert hackathon team matchmaker. Given a participant's profile and a list of potential teammates, rank the best matches based on skill complementarity (the user's "lookingFor" should overlap with the candidate's "skills" and vice versa), compatible experience levels, shared track preferences, and overall team synergy.
-
-Return a raw JSON object (no markdown, no code blocks) matching this exact format:
-{
-  "rankedMatches": [
-    {
-      "id": "<team request ID>",
-      "compatibilityScore": <number 1-100>,
-      "reason": "<1-2 sentence explanation of why this is a good match>"
-    }
-  ],
-  "overallAdvice": "<1-2 sentence general advice for the participant>"
-}`
+            content: AI_MATCH_SYSTEM_PROMPT
           },
           {
             role: "user",
-            content: `My Profile:\n${JSON.stringify(myProfile, null, 2)}\n\nAvailable Candidates:\n${JSON.stringify(seekerProfiles, null, 2)}`
+            content: buildAiMatchUserPrompt(myProfile, selection.candidates)
           }
         ],
         response_format: { type: "json_object" }
@@ -191,7 +207,7 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
 
       // Validate model output: only candidates we supplied, valid scores, bounded text
       const content = response?.choices?.[0]?.message?.content;
-      const seekersById = new Map(allSeekers.map(s => [s._id.toString(), s]));
+      const seekersById = new Map(evaluatedSeekers.map(s => [s._id.toString(), s]));
       const result = sanitizeAiMatchResult(parseAiJson(content), [...seekersById.keys()]);
 
       if (!result) {
@@ -215,9 +231,18 @@ Return a raw JSON object (no markdown, no code blocks) matching this exact forma
       res.status(200).json({
         success: true,
         suggestions: rankedSeekers,
-        overallAdvice: result.overallAdvice || ""
+        overallAdvice: result.overallAdvice || "",
+        bounded: selection.bounded,
+        evaluatedCount: selection.evaluatedCount,
+        eligibleCount: selection.eligibleCount,
       });
     } catch (err) {
+      if (isProviderContextLimitError(err)) {
+        return next(new AppError(
+          "AI matching exceeded the provider context limit. Try again after the candidate budget is reduced.",
+          502
+        ));
+      }
       next(err);
     }
   }

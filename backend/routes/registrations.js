@@ -5,6 +5,11 @@ const Event = require("../models/Event");
 const User = require("../models/User");
 const { protect, authorize } = require("../middlewares/auth");
 const { AppError } = require("../utils/errorHandler");
+const {
+  DEFAULT_LIST_PAGE_SIZE,
+  MAX_LIST_PAGE_SIZE,
+  parsePaginationQuery,
+} = require("../utils/pagination");
 const emailService = require("../utils/emailService");
 const { withdrawIneligibleSeekers } = require("../utils/matchingEligibility");
 const {
@@ -845,7 +850,7 @@ router.delete(
 );
 
 // @route   GET /api/registrations/event/:eventId/waitlist
-// @desc    Get the FIFO waitlist for an event (Organizer only)
+// @desc    Get one page of the FIFO waitlist for an event (Organizer only)
 router.get(
   "/event/:eventId/waitlist",
   protect,
@@ -864,21 +869,44 @@ router.get(
         return next(new AppError("Not authorized to view the waitlist for this event.", 403));
       }
 
-      const waitlist = await Registration.find({
-        event: event._id,
-        status: "waitlisted",
-      })
-        .populate("participant", "name email phone avatar")
-        .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 });
+      const pageParam = parsePaginationParam(req.query.page, "Page", { defaultValue: 1 });
+      if (pageParam.error) return next(new AppError(pageParam.error, 400));
+
+      const limitParam = parsePaginationParam(req.query.limit, "Limit", {
+        defaultValue: DEFAULT_REGISTRATIONS_PAGE_SIZE,
+        max: MAX_REGISTRATIONS_PAGE_SIZE,
+      });
+      if (limitParam.error) return next(new AppError(limitParam.error, 400));
+
+      const page = pageParam.value;
+      const limit = limitParam.value;
+      const skip = (page - 1) * limit;
+      const filter = { event: event._id, status: "waitlisted" };
+
+      const totalCount = await Registration.countDocuments(filter);
+      const totalPages = Math.ceil(totalCount / limit);
+      // A page past the end is empty without a query, so the offset stays within the queue.
+      const waitlist = page > totalPages
+        ? []
+        : await Registration.find(filter)
+            .populate("participant", "name email phone avatar")
+            .sort({ waitlistedAt: 1, registeredAt: 1, _id: 1 })
+            .skip(skip)
+            .limit(limit);
 
       res.status(200).json({
         success: true,
-        count: waitlist.length,
+        count: totalCount, // the whole queue, as before pagination
         waitlist: waitlist.map((registration, index) => ({
           ...registration.toObject(),
-          queuePosition: index + 1,
+          queuePosition: skip + index + 1,
           seatsRequired: getRegistrationSeatCount(registration),
         })),
+        totalCount,
+        totalPages,
+        currentPage: page,
+        limit,
+        hasMore: page < totalPages,
       });
     } catch (err) {
       next(err);
@@ -902,9 +930,14 @@ router.get(
         return next(new AppError("Not authorized to view registrations for this event.", 403));
       }
 
-      const page = parseInt(req.query.page, 10) || 1;
-      const limit = parseInt(req.query.limit, 10) || 20;
-      const skip = (page - 1) * limit;
+      const pagination = parsePaginationQuery(req.query, {
+        defaultLimit: DEFAULT_LIST_PAGE_SIZE,
+        maxLimit: MAX_LIST_PAGE_SIZE,
+      });
+      if (pagination.error) {
+        return next(new AppError(pagination.error, 400));
+      }
+      const { page, limit, skip } = pagination;
 
       const totalCount = await Registration.countDocuments({ event: req.params.eventId });
       const registrations = await Registration.find({
