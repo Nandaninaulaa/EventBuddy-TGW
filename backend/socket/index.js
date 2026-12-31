@@ -1720,25 +1720,23 @@ async function emitReplayable(room, event, payload) {
   // Never broadcast an event as replayable until Redis has durably accepted it.
   // Otherwise connected clients would see an event that reconnecting clients
   // could never recover from the replay stream.
-  if (!io.roomReliability) {
-    const error = new Error("Replay persistence is unavailable");
-    error.code = "REPLAY_PERSISTENCE_UNAVAILABLE";
-    throw error;
-  }
-
   let cursor;
   try {
+    if (!io.roomReliability) throw new Error("Replay persistence is unavailable");
     cursor = await io.roomReliability.append(room, event, payload);
-  } catch (cause) {
-    const error = new Error("Unable to persist replayable event", { cause });
-    error.code = "REPLAY_PERSISTENCE_FAILED";
-    throw error;
-  }
-
-  if (typeof cursor !== "string" || !cursor) {
-    const error = new Error("Redis did not return a replay cursor");
-    error.code = "REPLAY_PERSISTENCE_FAILED";
-    throw error;
+    if (typeof cursor !== "string" || !cursor) {
+      throw new Error("Redis did not return a replay cursor");
+    }
+  } catch (error) {
+    // Community writes are already committed to MongoDB before this function
+    // runs. Ask connected clients to reload that durable state instead of
+    // broadcasting an event that cannot be recovered from Redis Streams.
+    console.error("[Socket.io] Replay persistence failed; requesting durable resync:", error.message);
+    io.to(room).emit("channel_resync_required", {
+      room,
+      reason: "replay_persistence_unavailable",
+    });
+    return false;
   }
 
   io.to(room).emit(event, payload);
