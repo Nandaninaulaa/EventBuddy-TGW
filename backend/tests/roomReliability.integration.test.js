@@ -5,8 +5,9 @@ const { createClient } = require("@redis/client");
 const { createRoomReliability } = require("../socket/roomReliability");
 
 test("independent Redis clients share rate limits, presence and replay", {
-  skip: !process.env.REDIS_URL, timeout: 15000,
+  skip: !process.env.REDIS_URL && process.env.CI !== "true", timeout: 15000,
 }, async () => {
+  if (!process.env.REDIS_URL) throw new Error("REDIS_URL is required in CI; refusing to skip Redis integration coverage.");
   const first = createClient({ url: process.env.REDIS_URL });
   const second = createClient({ url: process.env.REDIS_URL });
   const id = randomUUID();
