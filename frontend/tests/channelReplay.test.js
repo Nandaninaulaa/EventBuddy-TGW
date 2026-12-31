@@ -120,3 +120,66 @@ test("reconnect requests from persisted cursor and applies only newer live event
   assert.equal(values.get("cursor"), "20-3");
   stop();
 });
+
+
+test("component replay dispatch applies supported community events once", async () => {
+  const { applyCommunityReplayEvent } = await import("../src/utils/communityReplayEvents.js");
+  const calls = [];
+  const handlers = {
+    onMessage: (value) => calls.push(["message", value._id]),
+    onReaction: (value) => calls.push(["reaction", value.messageId]),
+    onPollCreated: (value) => calls.push(["poll-created", value._id]),
+    onPollVoted: (value) => calls.push(["poll-voted", value._id]),
+  };
+  const channel = "general";
+  applyCommunityReplayEvent({ event: "chat_message", payload: { _id: "m1", channel }, channelId: channel, ...handlers });
+  applyCommunityReplayEvent({ event: "message_reaction", payload: { messageId: "m1" }, channelId: channel, ...handlers });
+  applyCommunityReplayEvent({ event: "poll_created", payload: { _id: "p1", channel }, channelId: channel, ...handlers });
+  applyCommunityReplayEvent({ event: "poll_voted", payload: { _id: "p1" }, channelId: channel, ...handlers });
+  applyCommunityReplayEvent({ event: "unknown_event", payload: {}, channelId: channel, ...handlers });
+  assert.deepEqual(calls, [
+    ["message", "m1"],
+    ["reaction", "m1"],
+    ["poll-created", "p1"],
+    ["poll-voted", "p1"],
+  ]);
+});
+
+test("replay retention reset refreshes durable state and restarts from origin", async () => {
+  const socket = new FakeSocket();
+  const values = new Map([["cursor", "5-0"]]);
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  const requested = [];
+  let refreshes = 0;
+  socket.replayResponders.push(
+    (ack, data) => {
+      requested.push(data.cursor);
+      ack(null, { success: true, resetRequired: true, events: [] });
+    },
+    (ack, data) => {
+      requested.push(data.cursor);
+      ack(null, { success: true, resetRequired: false, hasMore: false, events: [event("30-0")] });
+    },
+  );
+  const applied = [];
+  const stop = createChannelReplay({
+    socket,
+    channel: { communityId: "community", channelId: "general" },
+    storage,
+    key: "cursor",
+    refresh: async () => { refreshes += 1; },
+    apply: (item) => applied.push(item.cursor),
+    onError: (error) => { throw error; },
+  });
+  await tick();
+  await tick();
+  assert.deepEqual(requested, ["5-0", "0-0"]);
+  assert.equal(refreshes, 2);
+  assert.deepEqual(applied, ["30-0"]);
+  assert.equal(values.get("cursor"), "30-0");
+  stop();
+});
