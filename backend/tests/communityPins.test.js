@@ -103,10 +103,20 @@ before(async () => {
 });
 
 after(async () => {
-  clients.forEach(client => client.disconnect());
-  if (io) await new Promise(resolve => io.close(resolve));
-  server?.closeAllConnections();
-  for (const [object, name, originalValue] of original) object[name] = originalValue;
+  try {
+    clients.forEach(client => client.disconnect());
+    if (io) {
+      await new Promise(resolve => io.close(resolve));
+      // Socket.IO does not own the Redis adapter's publisher/subscriber clients.
+      // Close both so the test worker can exit when CI sets REDIS_URL.
+      const redisClients = io.redisClients || [];
+      await Promise.all(redisClients.map(client => client.isOpen ? client.quit() : Promise.resolve()));
+      assert.ok(redisClients.every(client => !client.isOpen));
+    }
+  } finally {
+    server?.closeAllConnections();
+    for (const [object, name, originalValue] of original) object[name] = originalValue;
+  }
 });
 
 test("authorized readers see all pins, including old messages outside the latest history page", async () => {
