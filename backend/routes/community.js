@@ -370,6 +370,107 @@ router.get(
   }
 );
 
+// @route   GET /api/community/:communityId/channel/:channelId/messages/pinned
+// @desc    Read the channel's pinned messages independently of chat pagination.
+router.get(
+  "/:communityId/channel/:channelId/messages/pinned",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId } = req.params;
+      if (!mongoose.isObjectIdOrHexString(communityId)) {
+        return next(new AppError("Invalid community ID.", 400));
+      }
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+
+      const messages = await Message.find({
+        community: access.community._id,
+        channel: channelId,
+        isPinned: true,
+      })
+        .populate("sender", "name avatar role")
+        .sort({ createdAt: -1, _id: -1 });
+
+      res.status(200).json({
+        success: true,
+        messages,
+        canManagePins: canManageMessagePins(access),
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
+function canManageMessagePins(access) {
+  return ["admin", "organizer", "moderator"].includes(access.role);
+}
+
+// @route   PATCH /api/community/:communityId/channel/:channelId/messages/:messageId/pin
+// @desc    Set (rather than toggle) pin state. No per-channel pin cap is imposed.
+router.patch(
+  "/:communityId/channel/:channelId/messages/:messageId/pin",
+  protect,
+  async (req, res, next) => {
+    try {
+      const { communityId, channelId, messageId } = req.params;
+      const { isPinned } = req.body || {};
+      if (!mongoose.isObjectIdOrHexString(communityId) ||
+          !mongoose.isObjectIdOrHexString(messageId)) {
+        return next(new AppError("Invalid community or message ID.", 400));
+      }
+      if (typeof isPinned !== "boolean") {
+        return next(new AppError("isPinned must be a boolean.", 400));
+      }
+
+      const access = await verifyCommunityChannelAccess(communityId, channelId, req.user);
+      if (!access.allowed) {
+        return next(new AppError(access.reason, access.status || 403));
+      }
+      if (!canManageMessagePins(access)) {
+        return next(new AppError("Only organizers, moderators and administrators can manage message pins.", 403));
+      }
+
+      // Scope the atomic update to the requested channel and community, never
+      // a message ID alone. Other fields (including createdAt) are unchanged.
+      const message = await Message.findOneAndUpdate(
+        { _id: messageId, community: access.community._id, channel: channelId },
+        { $set: { isPinned } },
+        { new: true }
+      );
+      if (!message) {
+        return next(new AppError("Message not found in this channel.", 404));
+      }
+
+      const change = {
+        communityId: String(access.community._id),
+        channelId,
+        messageId: String(message._id),
+        isPinned: message.isPinned,
+      };
+
+      // Only notify the authorized channel room. The payload contains no
+      // message content or user details. REST remains authoritative.
+      try {
+        const { getIO } = require("../socket");
+        const io = getIO();
+        if (io) {
+          io.to(`channel_${change.communityId}_${channelId}`).emit("message_pin_changed", change);
+        }
+      } catch (err) {
+        console.error("Socket message pin emit error:", err);
+      }
+
+      res.status(200).json({ success: true, ...change });
+    } catch (err) {
+      next(err);
+    }
+  }
+);
+
 // @route   POST /api/community/:communityId/channel/:channelId/messages
 // @desc    Send a message in a channel (Authorized members only, role-checked for announcement channels)
 router.post(
